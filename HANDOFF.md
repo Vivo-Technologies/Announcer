@@ -1,0 +1,111 @@
+# Hand-off: Vivo~Announcer (for the Claude session on the Mac)
+
+Read this first. It is the state of the project as of 2026-12-01, written by the Claude session on Pierce's Windows PC.
+
+## What this is
+
+**Vivo~Announcer** is a Q-SYS plugin (`Announcer.qplug`, currently **0.4.0.0**). Someone types a message on a touch panel, presses **Announce**, and the Core speaks it through an Audio Player.
+
+Hard requirements from Pierce (the user):
+- It must run **on the Q-SYS Core itself**, with **no internet** and **no server or PC at the client site**.
+- It must be **free**: no paid TTS services.
+- **One voice** is enough. Announcements are short, **200 words or fewer**, usually 10-40.
+- The voice library has to fit in **about 1.5 GB** of Core media storage. Pierce is fine with fewer words if needed.
+- It has to sound natural. Earlier word-joining versions were rejected as "so fake".
+
+## How it works: "Natural Voice (On Core)" = hybrid unit selection
+
+This is the same idea Siri used on phones in 2016-17, with a neural voice making the recordings.
+
+### 1. Offline (this Mac)
+- `unitvoice/build_unitvoice.py` has **Kokoro** (`af_heart` voice, 24 kHz) read an announcement-style corpus from `unitvoice/corpus.py`. The corpus is about 100 templates with fillers for times, places, events, names, numbers and emergencies.
+- Every word is cut out at the quietest point near Kokoro's word timestamps. Each cut-out word (a "unit") is labelled with:
+  - its sentence id
+  - the previous and next word
+  - the punctuation after it
+  - whether it starts a phrase
+  - the pitch and loudness at its edges
+- About 5,000 common words are also recorded mid-list as a fallback, and the letters a-z are recorded for spelling.
+- Output:
+  - `voice.wav`: one 16-bit mono PCM file
+  - `index.json`: v3, `"type":"units"`, with columns `u.s/n/sid/p/ini/prv/nxt/f0s/f0e/es/ee/fb`, plus `words`, `vocab`, and the neighbour indexes `pw` / `wn`
+
+### 2. On the Core (Lua in the plugin)
+- **Text clean-up:** `Tokenize` turns numbers, times, ordinals and symbols into words, then `NvTargets` builds the list of target words.
+- **Candidates:** `NvCandidates` picks the 14 best units per word by **target cost** (punctuation, phrase start, neighbour words, fallback penalty).
+- **Search:** a **Viterbi search** (`NvStep`) adds a **join cost**. The join cost is 0 when two units were spoken next to each other in the corpus; otherwise it is a pitch and loudness mismatch. This makes long natural stretches win.
+- **Assembly:** `NvRenderStep` reads each continuous stretch with `io.open`/`seek` and crossfades joins over 8 ms. Where a message pause has no matching pause in the recording, it inserts silence.
+- **Work limit:** everything is split across `Timer.CallAfter` steps (`NvStepsPerTick = 2`, `NvRunsPerTick = 6`). The heaviest step measured is about 47k Lua instructions. The Core watchdog failed at about 255k in another plugin, and about 85k is known to be safe.
+- The result is saved to `media/Audio/Announce/A_<sha>.wav` (cached) and played on the Audio Player.
+
+## Your job on the Mac
+
+Build the full voice library:
+
+```bash
+brew install python@3.12        # Kokoro needs Python 3.10-3.12
+cd unitvoice
+bash run_mac.sh                 # sets up .venv, downloads Kokoro, speed-tests CPU vs Apple GPU (mps), builds in background
+tail -f build.log               # progress; stop with: kill $(cat build.pid)
+```
+
+- **Defaults:** `--sentences 3500 --fallback 5000`, output `unitvoice/out/kokoro_heart/{voice.wav,index.json}`. `--max-mb 1450` stops adding audio past about 1.45 GB.
+- **Expected time:** the PC managed about 3 MB of audio per minute on 4 CPU processes, so roughly 7-8 h for the full build. The Mac should be faster. `run_mac.sh` prints the measured speed test first.
+- **Site sentences:** extra sentences go in a text file, one per line: `bash run_mac.sh --extra my_sentences.txt`.
+- **Untested:** `run_mac.sh` and `--device mps` have **never been run on a Mac**. If mps fails, run with `--device cpu --jobs <P-cores/3>`.
+- **Expected warnings:** `"unauthenticated requests to the HF Hub"` is harmless.
+
+**After the build:** in Core Manager, go to **Files > Audio**, create the folder `WordLib/kokoro_heart`, and upload `voice.wav` and `index.json` there. In the plugin, press **Rescan Libraries** (Setup page) or redeploy, then **Clear Cache**.
+
+**Do not commit** `unitvoice/out/`, `.venv/` or `build.log`. They are in `.gitignore`, and the voice file is about 1.4 GB.
+
+## Status
+
+**Prototype (600 sentences plus 1,500 fallback words, 183 MB), tested offline with the plugin's real Lua:**
+- In-domain messages had **0-5 audible joins** per 8-21 words. The fire drill message had 0 joins.
+- Out-of-domain text ("Happy birthday to Sarah...") joins at almost every word, and spells out words it lacks. The full build should help with the larger fallback set and more names.
+
+**Samples** are in `samples/`:
+- `natural_N.wav` is what the Core builds.
+- `kokoro_reference_N.wav` is Kokoro reading the same text live. That's the target.
+
+**Proven on Pierce's home Core (older versions):**
+- The plugin compiles and plays.
+- The embedded Audio Player output pin is **`Player Track 1`**, confirmed from a saved design.
+- `io.open` + `seek` reads of a 132 MB WAV in `media/Audio/WordLib/...` work.
+- The 22.05 kHz Word Library played fine.
+
+**Not yet proven on a Core:**
+- the Natural Voice engine (0.4.0.0)
+- 24 kHz playback
+- the size of `index.json` (several MB) decoded by `rapidjson` on the Core
+- Core memory use with about 60k units in Lua tables
+
+## Files
+
+| Path | What |
+|---|---|
+| `Announcer.qplug` | The plugin. Engines: Natural Voice (default), Word Library, Piper server, Azure, Google, Polly |
+| `unitvoice/` | `corpus.py`, `build_unitvoice.py`, `run_mac.sh`: the Natural Voice builder |
+| `wordlib/generate_wordlib.py` | The older Word Library builder (Piper; phrases plus mid-sentence words). Superseded |
+| `piper-server/` | An optional local Piper HTTP server. Not allowed at Pierce's sites, but kept |
+| `tests/*.lua` | Offline tests. They run with the Vivo qsys-kit `tools/run_test.py` (Lua 5.3 mock of Q-SYS) |
+| `samples/` | Listening samples |
+
+**Tests:**
+- Run with `py <qsys-kit>/tools/run_test.py tests/Announcer_test.lua tests/Announcer_named_test.lua tests/Announcer_natural_test.lua`. `Announcer_natural_test.lua` uses `TMP` (a writable folder); set `NV_ROOT`/`NV_NAME`/`NV_OUT`/`NV_MESSAGES` to also test against a real built library.
+- The Vivo qsys-kit (`qcheck.py`, `run_test.py`) is a separate repo, `Vivo-Technologies/vivo-qsys-agent-kit`, and may not be on the Mac. Without it, run the Python builder and leave Lua testing to the PC.
+
+## Q-SYS rules that matter here
+
+- Q-SYS Lua is 5.3, sandboxed. File access is only under `media/` and `design/`.
+- No `local` Timers, sockets or Component handles at the top level; they get garbage-collected.
+- Keep every event well under about 85k Lua instructions, and measure with a `debug.sethook` count.
+- Source is ASCII only.
+- Plugins install to both `%OneDriveCommercial%\QSC\Q-Sys Designer\Plugins\Announcer\` and `...\Documents\QSC\Q-Sys Designer\Plugins\Announcer\` (Windows Designer).
+
+## Ideas if quality still isn't enough
+
+- Put Pierce's real announcements (or ones typical for each client type) into the corpus with `--extra`. That gives the largest gain.
+- Raise the share of the budget spent on corpus sentences rather than fallback words.
+- Smarter joins: cut at pitch-period-aligned points or zero crossings instead of quiet frames.

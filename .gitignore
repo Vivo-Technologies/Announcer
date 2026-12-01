@@ -1,0 +1,12 @@
+# big generated voice data: build on the Mac/PC, upload to the Core, never commit
+wordlib/out/
+unitvoice/out/
+unitvoice/.bench/
+out/
+.venv/
+venv/
+__pycache__/
+*.log
+*.log.err
+build.pid
+.DS_Store
