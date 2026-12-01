@@ -117,7 +117,7 @@ The full library is built and published as a GitHub Release, not in the repo (`v
 - No `local` Timers, sockets or Component handles at the top level; they get garbage-collected.
 - Keep every event well under about 85k Lua instructions, and measure with a `debug.sethook` count.
 - Source is ASCII only.
-- Plugins install to both `%OneDriveCommercial%\QSC\Q-Sys Designer\Plugins\Announcer\` and `...\Documents\QSC\Q-Sys Designer\Plugins\Announcer\` (Windows Designer).
+- Plugins install to both `%OneDriveCommercial%\QSC\Q-Sys Designer\Plugins\Announcer\` and `OneDrive - Vivo Technologies\Documents\QSC\Q-Sys Designer\Plugins\Announcer\` (Windows Designer; Documents is redirected into OneDrive, and Designer shows a stale copy there if it is missed).
 
 ## Ideas if quality still isn't enough
 
