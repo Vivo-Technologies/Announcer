@@ -2,27 +2,18 @@
 -- Developer: Pierce Mims / Vivo Technologies
 -- 11 2026
 --
--- Text-to-speech announcements:
+-- Text-to-speech announcements that run entirely on the Q-SYS Core: no internet, no server, no paid service.
 --   Type a message (UCI text box = on-screen keyboard), pick a Voice, press Announce.
---   The plugin sends the text to a TTS engine, saves the returned audio file in
---   media/Audio/Announce/ on the Core, and plays it on an Audio Player.
--- Voice Engine (property):
---   Natural Voice (On Core) free, offline, nothing on site: hybrid unit selection over a Kokoro-read corpus
---                         stored on the Core (media/Audio/WordLib/<name>/voice.wav + index.json, made by
---                         unitvoice\build_unitvoice.py). Picks and joins whole natural stretches.
---   Word Library (On Core) free, offline, nothing on site: joins pre-recorded Piper words stored on the Core
---                         (media/Audio/WordLib/<name>/words.wav + index.json, made by wordlib\generate_wordlib.py)
---   Piper (Local Server)  free, offline, runs on a PC/NUC/Pi on the control network (piper-server\)
---   Azure Speech          cloud, API key + region
---   Google Cloud TTS      cloud, API key
---   Amazon Polly          cloud, access key + secret key + region (AWS SigV4 signed in pure Lua)
+--   Natural Voice: hybrid unit selection over a Kokoro-read corpus stored on the Core
+--   (media/Audio/WordLib/<name>/voice.wav + index.json, made by unitvoice\build_unitvoice.py).
+--   The Core picks and joins whole natural stretches, saves the result in media/Audio/Announce/ and plays it.
 -- Audio Player (property):
 --   Built-in              an embedded 1-track Audio Player wired to the plugin's "Audio Output" pin
 --   Named Component       an Audio Player elsewhere in the design, picked by Code Name (Script Access on)
--- Every generated message is kept (Cached Messages) so a repeat plays instantly, even if the engine is down.
--- Lua never touches audio; it writes the file and drives the player's root / filename / play / stop.
+-- Every generated message is kept (Cached Messages) so a repeat plays instantly.
+-- Lua never touches the player's audio; it writes the file and drives the player's root / filename / play / stop.
 
-BuildVersion = "0.4.1.0"
+BuildVersion = "0.5.0.0"
 
 PluginInfo = {
   Name = "Vivo~Announcer v" .. BuildVersion,
@@ -31,73 +22,12 @@ PluginInfo = {
   Id = "a7d50dc9-6b04-42dc-b847-d6da7c9c4fec",
   Author = "Pierce Mims",
   Manufacturer = "Vivo Technologies",
-  Description = "Text-to-speech announcements: type a message, pick a voice, press Announce. Word Library on the Core (free, offline), Piper, Azure, Google or Polly",
+  Description = "Text-to-speech announcements spoken by a natural voice stored on the Core: free, offline, nothing else on site",
 }
 
 --*** Shared constants (design time and run time) ***
-EngineNatural = "Natural Voice (On Core)"
-EngineWordLib = "Word Library (On Core)"
-EnginePiper = "Piper (Local Server)"
-EngineAzure = "Azure Speech"
-EngineGoogle = "Google Cloud TTS"
-EnginePolly = "Amazon Polly"
-Engines = {EngineNatural, EngineWordLib, EnginePiper, EngineAzure, EngineGoogle, EnginePolly}
-
 PlayerBuiltIn = "Built-in"
 PlayerNamed = "Named Component"
-
--- {label shown in the Voice list, engine voice id}
-VoiceLists = {
-  [EngineNatural] = {},  -- filled at run time from the libraries found on the Core
-  [EngineWordLib] = {},  -- filled at run time from the libraries found on the Core
-  [EnginePiper] = {
-    {"Lessac (US, female)", "en_US-lessac-medium"},
-  },
-  [EngineAzure] = {
-    {"Jenny (US, female)", "en-US-JennyNeural"},
-    {"Guy (US, male)", "en-US-GuyNeural"},
-    {"Aria (US, female)", "en-US-AriaNeural"},
-    {"Davis (US, male)", "en-US-DavisNeural"},
-    {"Sonia (UK, female)", "en-GB-SoniaNeural"},
-    {"Ryan (UK, male)", "en-GB-RyanNeural"},
-    {"Natasha (AU, female)", "en-AU-NatashaNeural"},
-    {"William (AU, male)", "en-AU-WilliamNeural"},
-    {"Dalia (Spanish MX, female)", "es-MX-DaliaNeural"},
-    {"Jorge (Spanish MX, male)", "es-MX-JorgeNeural"},
-  },
-  [EngineGoogle] = {
-    {"US female C (Neural2)", "en-US-Neural2-C"},
-    {"US male D (Neural2)", "en-US-Neural2-D"},
-    {"US female F (Neural2)", "en-US-Neural2-F"},
-    {"US male J (Neural2)", "en-US-Neural2-J"},
-    {"UK female A (Neural2)", "en-GB-Neural2-A"},
-    {"UK male B (Neural2)", "en-GB-Neural2-B"},
-    {"US female C (Standard)", "en-US-Standard-C"},
-    {"US male B (Standard)", "en-US-Standard-B"},
-  },
-  [EnginePolly] = {
-    {"Joanna (US, female)", "Joanna"},
-    {"Matthew (US, male)", "Matthew"},
-    {"Ruth (US, female)", "Ruth"},
-    {"Stephen (US, male)", "Stephen"},
-    {"Danielle (US, female)", "Danielle"},
-    {"Gregory (US, male)", "Gregory"},
-    {"Amy (UK, female)", "Amy"},
-    {"Brian (UK, male)", "Brian"},
-    {"Olivia (AU, female)", "Olivia"},
-  },
-}
-
--- engine -> setup fields {control name, pretty name, default}
-EngineFields = {
-  [EngineNatural] = {},
-  [EngineWordLib] = {},
-  [EnginePiper] = {{"IPAddress", "Piper Server IP", ""}, {"Port", "Piper Server Port", "5050"}},
-  [EngineAzure] = {{"APIKey", "Azure Key", ""}, {"Region", "Azure Region", "eastus"}},
-  [EngineGoogle] = {{"APIKey", "Google API Key", ""}},
-  [EnginePolly] = {{"AccessKey", "AWS Access Key ID", ""}, {"SecretKey", "AWS Secret Key", ""}, {"Region", "AWS Region", "us-east-1"}},
-}
-
 PageNames = {"Announce", "Setup"}
 
 --*** Reserved functions ***
@@ -106,12 +36,11 @@ function GetColor(props)
 end
 
 function GetPrettyName(props)
-  return "Announcer (" .. props["Voice Engine"].Value .. ") v" .. BuildVersion
+  return "Announcer v" .. BuildVersion
 end
 
 function GetProperties()
   return {
-    {Name = "Voice Engine", Type = "enum", Choices = Engines, Value = EngineNatural},
     {Name = "Audio Player", Type = "enum", Choices = {PlayerBuiltIn, PlayerNamed}, Value = PlayerBuiltIn},
     {Name = "Max Message Length", Type = "integer", Min = 50, Max = 2000, Value = 500},
     {Name = "Cached Messages", Type = "integer", Min = 2, Max = 200, Value = 50},
@@ -155,7 +84,6 @@ end
 
 function GetControls(props)
   local ctrls = {}
-  local engine = props["Voice Engine"].Value
   table.insert(ctrls, {Name = "Message", ControlType = "Text", PinStyle = "Both", UserPin = true})
   table.insert(ctrls, {Name = "Announce", ControlType = "Button", ButtonType = "Trigger", PinStyle = "Input", UserPin = true})
   table.insert(ctrls, {Name = "Stop", ControlType = "Button", ButtonType = "Trigger", PinStyle = "Input", UserPin = true})
@@ -168,12 +96,7 @@ function GetControls(props)
   table.insert(ctrls, {Name = "Playing", ControlType = "Indicator", IndicatorType = "Led", PinStyle = "Output", UserPin = true})
   table.insert(ctrls, {Name = "Status", ControlType = "Indicator", IndicatorType = "Status", PinStyle = "Output", UserPin = true})
   table.insert(ctrls, {Name = "ClearCache", ControlType = "Button", ButtonType = "Trigger", PinStyle = "Input", UserPin = true})
-  for _, f in ipairs(EngineFields[engine]) do
-    table.insert(ctrls, {Name = f[1], ControlType = "Text", DefaultValue = f[3], PinStyle = "Both", UserPin = true})
-  end
-  if engine == EnginePiper or engine == EngineWordLib or engine == EngineNatural then
-    table.insert(ctrls, {Name = "RefreshVoices", ControlType = "Button", ButtonType = "Trigger", PinStyle = "Input", UserPin = true})
-  end
+  table.insert(ctrls, {Name = "RefreshVoices", ControlType = "Button", ButtonType = "Trigger", PinStyle = "Input", UserPin = true})
   if props["Audio Player"].Value == PlayerNamed then
     table.insert(ctrls, {Name = "PlayerName", ControlType = "Text", PinStyle = "Both", UserPin = true})
   end
@@ -183,7 +106,6 @@ end
 function GetControlLayout(props)
   local layout = {}
   local graphics = {}
-  local engine = props["Voice Engine"].Value
   local page = PageNames[props["page_index"].Value]
   local w = 420
   local h = 292
@@ -211,8 +133,8 @@ function GetControlLayout(props)
     Position = {0, 0}, Size = {w, h}})
   table.insert(graphics, {Type = "Label", Text = "ANNOUNCER", FontSize = 14, IsBold = true, HTextAlign = "Left",
     Color = fg, Position = {8, 8}, Size = {140, 20}})
-  table.insert(graphics, {Type = "Label", Text = engine, FontSize = 10, HTextAlign = "Right", Color = grey,
-    Position = {150, 10}, Size = {w - 158, 16}})
+  table.insert(graphics, {Type = "Label", Text = "Natural Voice (On Core)", FontSize = 10, HTextAlign = "Right",
+    Color = grey, Position = {150, 10}, Size = {w - 158, 16}})
   layout["Status"] = {PrettyName = "Status", Style = "Text", Color = box, TextColor = grey, FontSize = 10,
     Position = {8, h - 30}, Size = {w - 16, 22}}
 
@@ -236,22 +158,11 @@ function GetControlLayout(props)
     Label("Playing", 352, 236, 60, 10)
   elseif page == "Setup" then
     local y = 36
-    for _, f in ipairs(EngineFields[engine]) do
-      Label(f[2], 8, y + 3, 130)
-      TextBox(f[1], f[2], 140, y, w - 148, 22)
-      y = y + 30
-    end
-    if engine == EngineWordLib or engine == EngineNatural then
-      local files = engine == EngineNatural and "voice.wav" or "words.wav"
-      table.insert(graphics, {Type = "Label", Text = "Libraries: media/Audio/WordLib/<name>/" .. files .. " + index.json",
-        FontSize = 10, HTextAlign = "Left", Color = grey, Position = {8, y}, Size = {w - 16, 16}})
-      y = y + 22
-      Btn("RefreshVoices", "Rescan Libraries", 140, y, 130, 24, accent)
-      y = y + 32
-    elseif engine == EnginePiper then
-      Btn("RefreshVoices", "Refresh Voices", 140, y, 130, 24, accent)
-      y = y + 32
-    end
+    table.insert(graphics, {Type = "Label", Text = "Voices: media/Audio/WordLib/<name>/voice.wav + index.json",
+      FontSize = 10, HTextAlign = "Left", Color = grey, Position = {8, y}, Size = {w - 16, 16}})
+    y = y + 22
+    Btn("RefreshVoices", "Rescan Libraries", 140, y, 130, 24, accent)
+    y = y + 32
     if props["Audio Player"].Value == PlayerNamed then
       Label("Audio Player Code Name", 8, y + 3, 130)
       TextBox("PlayerName", "Player Name", 140, y, w - 148, 22)
@@ -269,7 +180,6 @@ if Controls then
   rapidjson = require("rapidjson")
 
   --*** Variables ***
-  Engine = Properties["Voice Engine"].Value
   PlayerMode = Properties["Audio Player"].Value
   MaxLen = Properties["Max Message Length"].Value
   CacheMax = Properties["Cached Messages"].Value
@@ -277,14 +187,13 @@ if Controls then
   CacheDir = "media/Audio/Announce"
   PlayerRoot = "Audio/"
   PlayerSubDir = "Announce/"
-  HttpTimeout = 20
   ReqId = 0
   Busy = false
   PlayStarted = 0
   DoneNote = ""
   SawPlaying = false
   CacheIndex = {}
-  PiperVoices = nil
+  VoiceList = {}  -- {label shown in the Voice list, library folder name}, filled from the Core
   PollTimer = Timer.New()
 
   function Dbg(msg)
@@ -335,325 +244,21 @@ if Controls then
     return s
   end
 
-  function XmlEscape(s)
-    s = s:gsub("&", "&amp;")
-    s = s:gsub("<", "&lt;")
-    s = s:gsub(">", "&gt;")
-    s = s:gsub('"', "&quot;")
-    s = s:gsub("'", "&apos;")
-    return s
-  end
-
   function ToHex(s)
     return (s:gsub(".", function(c) return string.format("%02x", c:byte()) end))
   end
 
-  K256 = {
-    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
-    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
-  }
-
-  -- SHA-256 of a byte string, returns the 32 raw bytes (pure Lua 5.3; rotations inlined for speed)
-  function LuaSha256(msg)
-    local k = K256
-    local h = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19}
-    local bitLen = #msg * 8
-    msg = msg .. "\128" .. string.rep("\0", (55 - #msg) % 64) .. string.pack(">I8", bitLen)
-    local w = {}
-    for chunk = 1, #msg, 64 do
-      w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9], w[10], w[11], w[12], w[13], w[14], w[15] =
-        string.unpack(">I4I4I4I4I4I4I4I4I4I4I4I4I4I4I4I4", msg, chunk)
-      for i = 16, 63 do
-        local x = w[i - 15]
-        local y = w[i - 2]
-        local s0 = ((x >> 7) | (x << 25)) ~ ((x >> 18) | (x << 14)) ~ (x >> 3)
-        local s1 = ((y >> 17) | (y << 15)) ~ ((y >> 19) | (y << 13)) ~ (y >> 10)
-        w[i] = (w[i - 16] + (s0 & 0xffffffff) + w[i - 7] + (s1 & 0xffffffff)) & 0xffffffff
-      end
-      local a, b, c, d, e, f, g, hh = h[1], h[2], h[3], h[4], h[5], h[6], h[7], h[8]
-      for i = 0, 63 do
-        local s1 = (((e >> 6) | (e << 26)) ~ ((e >> 11) | (e << 21)) ~ ((e >> 25) | (e << 7))) & 0xffffffff
-        local ch = (e & f) ~ ((~e) & g)
-        local t1 = (hh + s1 + ch + k[i + 1] + w[i]) & 0xffffffff
-        local s0 = (((a >> 2) | (a << 30)) ~ ((a >> 13) | (a << 19)) ~ ((a >> 22) | (a << 10))) & 0xffffffff
-        local maj = (a & b) ~ (a & c) ~ (b & c)
-        local t2 = (s0 + maj) & 0xffffffff
-        hh = g
-        g = f
-        f = e
-        e = (d + t1) & 0xffffffff
-        d = c
-        c = b
-        b = a
-        a = (t1 + t2) & 0xffffffff
-      end
-      h[1] = (h[1] + a) & 0xffffffff
-      h[2] = (h[2] + b) & 0xffffffff
-      h[3] = (h[3] + c) & 0xffffffff
-      h[4] = (h[4] + d) & 0xffffffff
-      h[5] = (h[5] + e) & 0xffffffff
-      h[6] = (h[6] + f) & 0xffffffff
-      h[7] = (h[7] + g) & 0xffffffff
-      h[8] = (h[8] + hh) & 0xffffffff
-    end
-    return string.pack(">I4I4I4I4I4I4I4I4", h[1], h[2], h[3], h[4], h[5], h[6], h[7], h[8])
-  end
-
-  function LuaHmacSha256(key, data)
-    if #key > 64 then
-      key = LuaSha256(key)
-    end
-    key = key .. string.rep("\0", 64 - #key)
-    local ib = {}
-    local ob = {}
-    for i = 1, 64 do
+  -- cache file name: same voice + rate + text -> same file (two 32-bit FNV-1a style hashes = 64 bits)
+  function CacheFile(voiceId, rate, text)
+    local key = voiceId .. "|" .. rate .. "|" .. text
+    local h1 = 0x811c9dc5
+    local h2 = 0x050c5d1f
+    for i = 1, #key do
       local c = key:byte(i)
-      ib[i] = c ~ 0x36
-      ob[i] = c ~ 0x5c
+      h1 = ((h1 ~ c) * 0x01000193) & 0xffffffff
+      h2 = ((h2 ~ c) * 0x0100019d + i) & 0xffffffff
     end
-    local ipad = string.char(table.unpack(ib))
-    local opad = string.char(table.unpack(ob))
-    return LuaSha256(opad .. LuaSha256(ipad .. data))
-  end
-
-  -- The Core's C Crypto is far cheaper than pure Lua, but its output format (raw or hex) is not documented.
-  -- NativeCrypto() runs it on known vectors once and uses it only if it matches; otherwise pure Lua.
-  ShaAbcHex = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-  HmacJefeHex = "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
-  NativeSha = nil
-  NativeHmac = nil
-
-  function FromHex(s)
-    return (s:gsub("%x%x", function(x) return string.char(tonumber(x, 16)) end))
-  end
-
-  -- result of a native call -> raw bytes, or nil if it matches neither form of the expected value
-  function NormalizeDigest(got, wantHex)
-    if type(got) ~= "string" then
-      return nil
-    end
-    if got == FromHex(wantHex) then
-      return function(x) return x end
-    elseif got:lower() == wantHex then
-      return function(x) return FromHex(x) end
-    end
-    return nil
-  end
-
-  function NativeCrypto()
-    if type(Crypto) ~= "table" then
-      return
-    end
-    for _, algo in ipairs({"sha256", "SHA256"}) do
-      if NativeSha == nil and type(Crypto.Digest) == "function" then
-        local ok, got = pcall(Crypto.Digest, algo, "abc")
-        local conv = ok and NormalizeDigest(got, ShaAbcHex) or nil
-        if conv then
-          NativeSha = function(m) return conv(Crypto.Digest(algo, m)) end
-        end
-      end
-      if NativeHmac == nil and type(Crypto.HMAC) == "function" then
-        local ok, got = pcall(Crypto.HMAC, algo, "Jefe", "what do ya want for nothing?")
-        local conv = ok and NormalizeDigest(got, HmacJefeHex) or nil
-        if conv then
-          NativeHmac = function(k, m) return conv(Crypto.HMAC(algo, k, m)) end
-        end
-      end
-    end
-  end
-
-  function Sha256(msg)
-    if NativeSha then
-      return NativeSha(msg)
-    end
-    return LuaSha256(msg)
-  end
-
-  function HmacSha256(key, data)
-    if NativeHmac then
-      return NativeHmac(key, data)
-    end
-    return LuaHmacSha256(key, data)
-  end
-
-  -- "en-US-JennyNeural" -> "en-US"
-  function LangOf(voiceId)
-    return voiceId:match("^(%a%a%-%a%a)") or "en-US"
-  end
-
-  function AudioExt(engine)
-    if engine == EnginePolly then
-      return ".mp3"
-    end
-    return ".wav"
-  end
-
-  -- cache file name: same engine + voice + rate + text -> same file
-  function CacheFile(engine, voiceId, rate, text)
-    return "A_" .. ToHex(Sha256(engine .. "|" .. voiceId .. "|" .. rate .. "|" .. text)):sub(1, 24) .. AudioExt(engine)
-  end
-
-  -- The SigV4 signing key only changes with the day, region or secret, so it is derived once and kept.
-  -- (4 HMACs, ~85k Lua instructions in pure Lua, so Announce derives it in its own event first.)
-  function PollyKeyId(secretKey, day, region)
-    return day .. "|" .. region .. "|" .. secretKey
-  end
-
-  function PollySigningKey(secretKey, day, region)
-    local keyId = PollyKeyId(secretKey, day, region)
-    if SigningKeyId ~= keyId then
-      local k = HmacSha256("AWS4" .. secretKey, day)
-      k = HmacSha256(k, region)
-      k = HmacSha256(k, "polly")
-      SigningKey = HmacSha256(k, "aws4_request")
-      SigningKeyId = keyId
-    end
-    return SigningKey
-  end
-
-  -- AWS Signature Version 4 headers for one POST (now = os.time(), UTC)
-  function PollySign(region, accessKey, secretKey, host, path, body, now)
-    local amzDate = os.date("!%Y%m%dT%H%M%SZ", now)
-    local day = amzDate:sub(1, 8)
-    local scope = day .. "/" .. region .. "/polly/aws4_request"
-    local signed = "content-type;host;x-amz-date"
-    local canonical = table.concat({"POST", path, "", "content-type:application/json", "host:" .. host,
-      "x-amz-date:" .. amzDate, "", signed, ToHex(Sha256(body))}, "\n")
-    local toSign = table.concat({"AWS4-HMAC-SHA256", amzDate, scope, ToHex(Sha256(canonical))}, "\n")
-    local sig = ToHex(HmacSha256(PollySigningKey(secretKey, day, region), toSign))
-    return {
-      ["Content-Type"] = "application/json",
-      ["X-Amz-Date"] = amzDate,
-      ["Authorization"] = "AWS4-HMAC-SHA256 Credential=" .. accessKey .. "/" .. scope .. ", SignedHeaders=" .. signed
-        .. ", Signature=" .. sig,
-    }
-  end
-
-  -- cfg = {host, port, key, region, accessKey, secretKey}; returns {Url, Headers, Data} or nil, error
-  function BuildRequest(engine, cfg, text, voiceId, rate, now)
-    if engine == EnginePiper then
-      if Trim(cfg.host) == "" then
-        return nil, "Set the Piper server IP on the Setup page"
-      end
-      return {
-        Url = "http://" .. Trim(cfg.host) .. ":" .. (Trim(cfg.port) ~= "" and Trim(cfg.port) or "5050") .. "/tts",
-        Headers = {["Content-Type"] = "application/json"},
-        Data = rapidjson.encode({text = text, voice = voiceId, rate = rate}),
-      }
-    elseif engine == EngineAzure then
-      if Trim(cfg.key) == "" or Trim(cfg.region) == "" then
-        return nil, "Set the Azure key and region on the Setup page"
-      end
-      local ssml = "<speak version='1.0' xml:lang='" .. LangOf(voiceId) .. "'><voice name='" .. voiceId .. "'>"
-        .. "<prosody rate='" .. string.format("%+d%%", rate - 100) .. "'>" .. XmlEscape(text) .. "</prosody></voice></speak>"
-      return {
-        Url = "https://" .. Trim(cfg.region) .. ".tts.speech.microsoft.com/cognitiveservices/v1",
-        Headers = {
-          ["Ocp-Apim-Subscription-Key"] = Trim(cfg.key),
-          ["Content-Type"] = "application/ssml+xml",
-          ["X-Microsoft-OutputFormat"] = "riff-48khz-16bit-mono-pcm",
-          ["User-Agent"] = "VivoAnnouncer",
-        },
-        Data = ssml,
-      }
-    elseif engine == EngineGoogle then
-      if Trim(cfg.key) == "" then
-        return nil, "Set the Google API key on the Setup page"
-      end
-      return {
-        Url = "https://texttospeech.googleapis.com/v1/text:synthesize?key=" .. HttpClient.EncodeString(Trim(cfg.key)),
-        Headers = {["Content-Type"] = "application/json"},
-        Data = rapidjson.encode({
-          input = {text = text},
-          voice = {languageCode = LangOf(voiceId), name = voiceId},
-          audioConfig = {audioEncoding = "LINEAR16", sampleRateHertz = 48000, speakingRate = rate / 100},
-        }),
-      }
-    elseif engine == EnginePolly then
-      if Trim(cfg.accessKey) == "" or Trim(cfg.secretKey) == "" or Trim(cfg.region) == "" then
-        return nil, "Set the AWS access key, secret key and region on the Setup page"
-      end
-      local region = Trim(cfg.region)
-      local host = "polly." .. region .. ".amazonaws.com"
-      local path = "/v1/speech"
-      local ssml = "<speak><prosody rate='" .. rate .. "%'>" .. XmlEscape(text) .. "</prosody></speak>"
-      local body = rapidjson.encode({Engine = "neural", OutputFormat = "mp3", SampleRate = "24000", Text = ssml,
-        TextType = "ssml", VoiceId = voiceId})
-      return {
-        Url = "https://" .. host .. path,
-        Headers = PollySign(region, Trim(cfg.accessKey), Trim(cfg.secretKey), host, path, body, now),
-        Data = body,
-      }
-    end
-    return nil, "Unknown voice engine " .. tostring(engine)
-  end
-
-  -- short printable error text from a reply body
-  function ErrorText(data)
-    data = data or ""
-    local j = rapidjson.decode(data)
-    if type(j) == "table" then
-      local e = j.error
-      if type(e) == "table" and e.message then
-        return tostring(e.message)
-      elseif type(e) == "string" then
-        return e
-      elseif j.message then
-        return tostring(j.message)
-      end
-    end
-    return (data:sub(1, 120):gsub("[^%g ]", " "))
-  end
-
-  -- reply -> audio bytes, or nil + error text
-  function ParseAudio(engine, code, data)
-    data = data or ""
-    if code ~= 200 then
-      return nil, "HTTP " .. tostring(code) .. ": " .. ErrorText(data)
-    end
-    if engine == EngineGoogle then
-      local j = rapidjson.decode(data)
-      if type(j) ~= "table" or type(j.audioContent) ~= "string" then
-        return nil, "Google reply had no audio"
-      end
-      data = Crypto.Base64Decode(j.audioContent)
-    end
-    if engine == EnginePolly then
-      if #data < 100 or data:sub(1, 1) == "{" then
-        return nil, "Polly reply had no audio"
-      end
-      return data
-    end
-    if data:sub(1, 4) ~= "RIFF" then
-      return nil, "Reply was not a WAV file"
-    end
-    return data
-  end
-
-  -- Piper /voices reply -> list of {label, id}
-  function ParseVoices(data)
-    local j = rapidjson.decode(data or "")
-    if type(j) ~= "table" then
-      return nil
-    end
-    local out = {}
-    for _, v in ipairs(j) do
-      if type(v) == "table" and type(v.id) == "string" then
-        table.insert(out, {type(v.label) == "string" and v.label or v.id, v.id})
-      elseif type(v) == "string" then
-        table.insert(out, {v, v})
-      end
-    end
-    if #out == 0 then
-      return nil
-    end
-    return out
+    return string.format("A_%08x%08x%04x.wav", h1, h2, #key % 0x10000)
   end
 
   --*** File system (media/ only on a Core) ***
@@ -848,7 +453,7 @@ if Controls then
     end
   end
 
-  --*** Word Library (pure text functions first) ***
+  --*** Text to words (numbers, times, symbols) ***
   Ones = {"one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
     "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"}
   Tens = {"", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"}
@@ -1013,54 +618,6 @@ if Controls then
     return keys, true
   end
 
-  -- tokens -> units to play: the longest recorded phrase (up to 6 words) wins; a word before a full stop (or the
-  -- end) uses its sentence-final version "word$" when the library has one; else LookupWord (fallbacks / spelling)
-  MaxPhrase = 6
-
-  function PlanUnits(words, toks)
-    local units = {}
-    local i = 1
-    while i <= #toks do
-      local t = toks[i]
-      if t[1] == "p" then
-        table.insert(units, {pause = t[2]})
-        i = i + 1
-      else
-        local run = 0
-        while run < MaxPhrase and toks[i + run] and toks[i + run][1] == "w" do
-          run = run + 1
-        end
-        local done = false
-        for len = run, 2, -1 do
-          local ws = {}
-          for k = i, i + len - 1 do
-            ws[#ws + 1] = toks[k][2]
-          end
-          local key = table.concat(ws, " ")
-          if words[key] then
-            table.insert(units, {keys = {key}})
-            i = i + len
-            done = true
-            break
-          end
-        end
-        if not done then
-          local w = t[2]
-          local nextTok = toks[i + 1]
-          local final = nextTok == nil or (nextTok[1] == "p" and nextTok[2] == "stop")
-          if final and words[w .. "$"] then
-            table.insert(units, {keys = {w .. "$"}})
-          else
-            local keys, isSpelled = LookupWord(words, w)
-            table.insert(units, {keys = keys, spelled = (isSpelled and not w:match("^#")) and w or nil})
-          end
-          i = i + 1
-        end
-      end
-    end
-    return units
-  end
-
   function WavHeader(nBytes, rate)
     return string.pack("<c4I4c4c4I4I2I2I4I4I2I2c4I4", "RIFF", 36 + nBytes, "WAVE", "fmt ", 16, 1, 1, rate, rate * 2, 2, 16,
       "data", nBytes)
@@ -1070,61 +627,14 @@ if Controls then
     return string.rep("\0\0", math.floor(seconds * rate + 0.5))
   end
 
-  -- read len bytes at offset of a file (the library's words.wav)
+  -- read len bytes at offset of a file (the library's voice.wav)
   function FsReadRange(fh, offset, len)
     fh:seek("set", offset)
     return fh:read(len)
   end
 
-  -- lib = {path, rate, words}; rate% (50-200) scales the pauses. Returns wav, spelled-out words (or nil, error)
-  function BuildSpeech(lib, text, rate)
-    local scale = 100 / math.max(50, math.min(200, rate))
-    local sr = lib.rate
-    -- clips keep ~35 ms of their own edge silence, so the added word gap is small
-    local gapWord = Silence(0.01 * scale, sr)
-    local gapLetter = Silence(0.04 * scale, sr)
-    local gapComma = Silence(0.22 * scale, sr)
-    local gapStop = Silence(0.42 * scale, sr)
-    local fh, err = io.open(lib.path, "rb")
-    if not fh then
-      return nil, "Cannot open " .. lib.path .. ": " .. tostring(err)
-    end
-    local parts = {Silence(0.15, sr)}
-    local spelled = {}
-    local said = 0
-    local function Add(k, gap)
-      local e = lib.words[k]
-      local ok, clip = pcall(FsReadRange, fh, e[1], e[2])
-      if ok and clip and #clip == e[2] then
-        parts[#parts + 1] = clip
-        parts[#parts + 1] = gap
-        said = said + 1
-      end
-    end
-    for _, u in ipairs(PlanUnits(lib.words, Tokenize(text))) do
-      if u.pause then
-        parts[#parts + 1] = u.pause == "stop" and gapStop or gapComma
-      else
-        if u.spelled then
-          table.insert(spelled, u.spelled)
-        end
-        for i, k in ipairs(u.keys) do
-          Add(k, (u.spelled and i < #u.keys) and gapLetter or gapWord)
-        end
-      end
-    end
-    fh:close()
-    if said == 0 then
-      return nil, "Nothing to say (no words found in the library)"
-    end
-    parts[#parts + 1] = Silence(0.4, sr)
-    local data = table.concat(parts)
-    return WavHeader(#data, sr) .. data, spelled
-  end
-
-  -- libraries: media/Audio/WordLib/<name>/index.json + words.wav (Word Library) or voice.wav (Natural Voice)
+  -- voice libraries: media/Audio/WordLib/<name>/index.json + voice.wav
   WordLibDir = "media/Audio/WordLib"
-  Libraries = {}
   UnitLibs = {}
 
   --*** Natural Voice: hybrid unit selection (unitvoice\build_unitvoice.py makes the library) ***
@@ -1463,11 +973,9 @@ if Controls then
 
   function AnnounceNatural(file, text, voiceId, rate)
     local lib = UnitLibs[voiceId]
-    if not lib and next(Libraries) then
-      SetStatus(3, WrongEngineNote())
-      return
-    elseif not lib then
-      SetStatus(3, "No voice library selected (upload one, then Rescan Libraries)")
+    if not lib then
+      SetStatus(3, "No voice library on the Core: upload voice.wav + index.json to " .. WordLibDir ..
+        "/<name>/, then Rescan Libraries")
       return
     end
     ReqId = ReqId + 1
@@ -1497,17 +1005,10 @@ if Controls then
     end)
   end
 
-  -- the Core has a library, but of the other on-Core kind than the Voice Engine property
-  function WrongEngineNote()
-    local want = Engine == EngineNatural and EngineWordLib or EngineNatural
-    return "The library on the Core is for '" .. want .. "'. Set the Voice Engine property to it (now '" .. Engine .. "')"
-  end
-
+  -- every folder in WordLibDir whose index.json is a Natural Voice ("units") library becomes a Voice
   function LoadLibraries()
-    Libraries = {}
     UnitLibs = {}
     local list = {}
-    local unitList = {}
     local ok, entries = pcall(dir.get, WordLibDir)
     if ok and type(entries) == "table" then
       for _, e in ipairs(entries) do
@@ -1518,77 +1019,29 @@ if Controls then
           local j = rapidjson.decode(FsRead(folder .. "/index.json") or "")
           if type(j) == "table" and j.type == "units" and type(j.u) == "table" and tonumber(j.rate) then
             UnitLibs[name] = NvMakeLib(folder, j)
-            table.insert(unitList, {UnitLibs[name].label, name})
+            table.insert(list, {UnitLibs[name].label, name})
             Dbg("Natural voice " .. name .. ": " .. tostring(j.label) .. ", " .. #j.u.s .. " units")
-          elseif type(j) == "table" and type(j.words) == "table" and tonumber(j.rate) then
-            Libraries[name] = {path = folder .. "/words.wav", rate = math.tointeger(tonumber(j.rate)), words = j.words,
-              label = type(j.label) == "string" and j.label or name}
-            table.insert(list, {Libraries[name].label, name})
-            Dbg("Word library " .. name .. ": " .. tostring(j.label) .. ", " .. j.rate .. " Hz")
           else
-            print("Word library " .. folder .. ": index.json missing or unreadable")
+            print("Skipped " .. folder .. ": not a Natural Voice library (index.json missing, unreadable or old type)")
           end
         end
       end
     end
     table.sort(list, function(a, b) return a[1] < b[1] end)
-    table.sort(unitList, function(a, b) return a[1] < b[1] end)
-    VoiceLists[EngineWordLib] = list
-    VoiceLists[EngineNatural] = unitList
+    VoiceList = list
     SetVoiceChoices()
-    local n = Engine == EngineNatural and #unitList or #list
-    local other = Engine == EngineNatural and #list or #unitList
-    if n == 0 and other > 0 then
-      SetStatus(3, WrongEngineNote())
-    elseif n == 0 then
-      local files = Engine == EngineNatural and "voice.wav" or "words.wav"
-      SetStatus(3, "No voice library on the Core: upload " .. files .. " + index.json to " .. WordLibDir .. "/<name>/")
+    if #list == 0 then
+      SetStatus(3, "No voice library on the Core: upload voice.wav + index.json to " .. WordLibDir .. "/<name>/")
     else
-      SetStatus(0, "Ready, " .. n .. " voice" .. (n == 1 and "" or "s"))
+      SetStatus(0, "Ready, " .. #list .. " voice" .. (#list == 1 and "" or "s"))
     end
-  end
-
-  function AnnounceFromLibrary(file, text, voiceId, rate)
-    local lib = Libraries[voiceId]
-    if not lib and next(UnitLibs) then
-      SetStatus(3, WrongEngineNote())
-      return
-    elseif not lib then
-      SetStatus(3, "No word library selected (upload one, then Rescan Libraries)")
-      return
-    end
-    local wav, spelled = BuildSpeech(lib, text, rate)
-    if not wav then
-      SetStatus(2, spelled)
-      return
-    end
-    local ok, werr = FsWrite(CacheDir .. "/" .. file, wav)
-    if not ok then
-      SetStatus(2, "Could not save audio: " .. tostring(werr))
-      return
-    end
-    Dbg("Built " .. file .. " (" .. #wav .. " bytes) from " .. voiceId)
-    TouchCache(file)
-    if #spelled > 0 then
-      DoneNote = " - spelled out: " .. table.concat(spelled, ", ")
-      print("Not in word library, spelled out: " .. table.concat(spelled, ", "))
-    end
-    PlayFile(file, "(word library)")
   end
 
   --*** Voices ***
-  function VoiceList()
-    if Engine == EnginePiper and PiperVoices then
-      return PiperVoices
-    end
-    return VoiceLists[Engine]
-  end
-
   function SetVoiceChoices()
-    local list = VoiceList()
     local labels = {}
     local found = false
-    for _, v in ipairs(list) do
+    for _, v in ipairs(VoiceList) do
       table.insert(labels, v[1])
       if v[1] == Controls.Voice.String then
         found = true
@@ -1601,68 +1054,15 @@ if Controls then
   end
 
   function CurrentVoiceId()
-    for _, v in ipairs(VoiceList()) do
+    for _, v in ipairs(VoiceList) do
       if v[1] == Controls.Voice.String then
         return v[2]
       end
     end
-    local first = VoiceList()[1]
-    return first and first[2] or ""
-  end
-
-  function ReadConfig()
-    local function S(name)
-      return Has(name) and Controls[name].String or ""
-    end
-    return {host = S("IPAddress"), port = S("Port"), key = S("APIKey"), region = S("Region"),
-      accessKey = S("AccessKey"), secretKey = S("SecretKey")}
-  end
-
-  function RefreshPiperVoices()
-    local cfg = ReadConfig()
-    if Trim(cfg.host) == "" then
-      SetStatus(3, "Set the Piper server IP on the Setup page")
-      return
-    end
-    local url = "http://" .. Trim(cfg.host) .. ":" .. (Trim(cfg.port) ~= "" and Trim(cfg.port) or "5050") .. "/voices"
-    Dbg("GET " .. url)
-    HttpClient.Download({Url = url, Timeout = 5, EventHandler = function(t, code, data, err)
-      local list = code == 200 and ParseVoices(data) or nil
-      if list then
-        PiperVoices = list
-        SetVoiceChoices()
-        SetStatus(0, "Piper server online, " .. #list .. " voices")
-      else
-        SetStatus(2, "Piper server not reachable (" .. tostring(code) .. " " .. tostring(err or "") .. ")")
-      end
-    end})
+    return VoiceList[1] and VoiceList[1][2] or ""
   end
 
   --*** Announce ***
-  function OnReply(id, file, code, data, err)
-    if id ~= ReqId then
-      return
-    end
-    SetBusy(false)
-    if err and err ~= "" and code ~= 200 then
-      SetStatus(2, Engine .. ": " .. tostring(err))
-      return
-    end
-    local audio, perr = ParseAudio(Engine, code, data)
-    if not audio then
-      SetStatus(2, Engine .. ": " .. perr)
-      return
-    end
-    local ok, werr = FsWrite(CacheDir .. "/" .. file, audio)
-    if not ok then
-      SetStatus(2, "Could not save audio: " .. tostring(werr))
-      return
-    end
-    Dbg("Saved " .. file .. " (" .. #audio .. " bytes)")
-    TouchCache(file)
-    PlayFile(file, "(new)")
-  end
-
   function Announce()
     local text = CleanText(Controls.Message.String, MaxLen)
     if text == "" then
@@ -1671,57 +1071,16 @@ if Controls then
     end
     local voiceId = CurrentVoiceId()
     local rate = math.floor(Controls.Rate.Value + 0.5)
-    local file = CacheFile(Engine, voiceId, rate, text)
+    local file = CacheFile(voiceId, rate, text)
     DoneNote = ""
     if FsExists(CacheDir .. "/" .. file) then
+      ReqId = ReqId + 1
+      SetBusy(false)
       TouchCache(file)
       PlayFile(file, "(cached)")
       return
     end
-    if Engine == EngineWordLib then
-      AnnounceFromLibrary(file, text, voiceId, rate)
-      return
-    end
-    if Engine == EngineNatural then
-      AnnounceNatural(file, text, voiceId, rate)
-      return
-    end
-    ReqId = ReqId + 1
-    local id = ReqId
-    local cfg = ReadConfig()
-    local now = os.time()
-    -- Polly: derive a stale signing key in this event, sign and send in the next (keeps each event small)
-    if Engine == EnginePolly and Trim(cfg.secretKey) ~= "" and Trim(cfg.region) ~= "" then
-      local day = os.date("!%Y%m%d", now)
-      if SigningKeyId ~= PollyKeyId(Trim(cfg.secretKey), day, Trim(cfg.region)) then
-        PollySigningKey(Trim(cfg.secretKey), day, Trim(cfg.region))
-        SetBusy(true)
-        SetStatus(5, "Generating speech...")
-        Timer.CallAfter(function()
-          if id == ReqId then
-            SendTts(id, file, cfg, text, voiceId, rate, now)
-          end
-        end, 0.01)
-        return
-      end
-    end
-    SendTts(id, file, cfg, text, voiceId, rate, now)
-  end
-
-  function SendTts(id, file, cfg, text, voiceId, rate, now)
-    local req, err = BuildRequest(Engine, cfg, text, voiceId, rate, now)
-    if not req then
-      SetBusy(false)
-      SetStatus(3, err)
-      return
-    end
-    SetBusy(true)
-    SetStatus(5, "Generating speech...")
-    Dbg("POST " .. req.Url:gsub("key=.*", "key=***") .. " voice=" .. voiceId .. " rate=" .. rate)
-    HttpClient.Upload({Url = req.Url, Method = "POST", Headers = req.Headers, Data = req.Data, Timeout = HttpTimeout,
-      EventHandler = function(t, code, data, e)
-        OnReply(id, file, code, data, e)
-      end})
+    AnnounceNatural(file, text, voiceId, rate)
   end
 
   --*** EventHandlers ***
@@ -1746,33 +1105,17 @@ if Controls then
     ClearCache()
   end
 
+  Controls.RefreshVoices.EventHandler = function()
+    LoadLibraries()
+  end
+
   PollTimer.EventHandler = function()
     PollPlayer()
   end
 
-  if Engine == EngineWordLib or Engine == EngineNatural then
-    Controls.RefreshVoices.EventHandler = function()
-      LoadLibraries()
-    end
-  end
-
-  if Engine == EnginePiper then
-    Controls.RefreshVoices.EventHandler = function()
-      RefreshPiperVoices()
-    end
-    Controls.IPAddress.EventHandler = function()
-      RefreshPiperVoices()
-    end
-    Controls.Port.EventHandler = function()
-      RefreshPiperVoices()
-    end
-  end
-
   --*** Initialization ***
   function Initialize()
-    print(PluginInfo.Name .. " starting, engine " .. Engine .. ", player " .. PlayerMode)
-    NativeCrypto()
-    Dbg("Crypto: sha256 " .. (NativeSha and "native" or "pure Lua") .. ", hmac " .. (NativeHmac and "native" or "pure Lua"))
+    print(PluginInfo.Name .. " starting, player " .. PlayerMode)
     SetBusy(false)
     Controls.Playing.Boolean = false
     LoadCache()
@@ -1787,14 +1130,7 @@ if Controls then
         end
       end
     end
-    if Engine == EngineWordLib or Engine == EngineNatural then
-      LoadLibraries()
-    elseif Engine == EnginePiper then
-      SetStatus(5, "Checking Piper server...")
-      RefreshPiperVoices()
-    else
-      SetStatus(0, "Ready")
-    end
+    LoadLibraries()
   end
 
   Initialize()

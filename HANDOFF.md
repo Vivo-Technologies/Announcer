@@ -4,7 +4,7 @@ Read this first. It is the state of the project as of 2026-12-01, written by the
 
 ## What this is
 
-**Vivo~Announcer** is a Q-SYS plugin (`Announcer.qplug`, currently **0.4.0.0**). Someone types a message on a touch panel, presses **Announce**, and the Core speaks it through an Audio Player.
+**Vivo~Announcer** is a Q-SYS plugin (`Announcer.qplug`, currently **0.5.0.0**). Someone types a message on a touch panel, presses **Announce**, and the Core speaks it through an Audio Player.
 
 Hard requirements from Pierce (the user):
 - It must run **on the Q-SYS Core itself**, with **no internet** and **no server or PC at the client site**.
@@ -12,6 +12,7 @@ Hard requirements from Pierce (the user):
 - **One voice** is enough. Announcements are short, **200 words or fewer**, usually 10-40.
 - The voice library has to fit in **about 1.5 GB** of Core media storage. Pierce is fine with fewer words if needed.
 - It has to sound natural. Earlier word-joining versions were rejected as "so fake".
+- **Natural Voice is the only engine** (0.5.0.0, Pierce: "i only want the on core option"). The Piper, Azure, Google, Polly and Word Library engines, the Voice Engine property, the piper-server and the Word Library builder were removed. They are still in the git history before 0.5.0.0.
 
 ## How it works: "Natural Voice (On Core)" = hybrid unit selection
 
@@ -76,6 +77,10 @@ The full library is built and published as a GitHub Release, not in the repo (`v
 
 ## Status
 
+**On the home Core (2026-12-01):** `voice.wav` and `index.json` were uploaded to `Audio/WordLib/kokoro_heart`, and the Core loaded the index ("54360 units"). The first try failed only because the design still had the old Voice Engine = Word Library property; 0.5.0.0 removes that property. Speech playback on the Core is not confirmed yet.
+
+**Windows check of 0.5.0.0 against the real library:** three messages built (4-5 s each) with nothing spelled out, and the heaviest timer event was 47,880 instructions. Listen to `samples/full_1-3.wav`.
+
 **Prototype (600 sentences plus 1,500 fallback words, 183 MB), tested offline with the plugin's real Lua:**
 - In-domain messages had **0-5 audible joins** per 8-21 words. The fire drill message had 0 joins.
 - Out-of-domain text ("Happy birthday to Sarah...") joins at almost every word, and spells out words it lacks. The full build should help with the larger fallback set and more names.
@@ -100,15 +105,13 @@ The full library is built and published as a GitHub Release, not in the repo (`v
 
 | Path | What |
 |---|---|
-| `Announcer.qplug` | The plugin. Engines: Natural Voice (default), Word Library, Piper server, Azure, Google, Polly |
+| `Announcer.qplug` | The plugin. Natural Voice (On Core) only |
 | `unitvoice/` | `corpus.py`, `build_unitvoice.py`, `run_mac.sh`: the Natural Voice builder |
-| `wordlib/generate_wordlib.py` | The older Word Library builder (Piper; phrases plus mid-sentence words). Superseded |
-| `piper-server/` | An optional local Piper HTTP server. Not allowed at Pierce's sites, but kept |
 | `tests/*.lua` | Offline tests. They run with the Vivo qsys-kit `tools/run_test.py` (Lua 5.3 mock of Q-SYS) |
 | `samples/` | Listening samples |
 
 **Tests:**
-- Run with `py <qsys-kit>/tools/run_test.py tests/Announcer_test.lua tests/Announcer_named_test.lua tests/Announcer_natural_test.lua`. `Announcer_natural_test.lua` uses `TMP` (a writable folder); set `NV_ROOT`/`NV_NAME`/`NV_OUT`/`NV_MESSAGES` to also test against a real built library.
+- Run with `py <qsys-kit>/tools/run_test.py tests/Announcer_test.lua tests/Announcer_named_test.lua tests/Announcer_natural_test.lua` (58 + 10 + 20 checks on 2026-12-01). `Announcer_natural_test.lua` uses `TMP` (a writable folder); set `NV_ROOT`/`NV_NAME`/`NV_OUT`/`NV_MESSAGES` to also test against a real built library.
 - The Vivo qsys-kit (`qcheck.py`, `run_test.py`) is a separate repo, `Vivo-Technologies/vivo-qsys-agent-kit`, and may not be on the Mac. Without it, run the Python builder and leave Lua testing to the PC.
 
 ## Q-SYS rules that matter here

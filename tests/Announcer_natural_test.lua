@@ -5,7 +5,7 @@
 
 TMP = TMP or "."
 Properties = {
-  ["Voice Engine"] = {Value = "Natural Voice (On Core)"}, ["Audio Player"] = {Value = "Built-in"},
+  ["Audio Player"] = {Value = "Built-in"},
   ["Max Message Length"] = {Value = 500}, ["Cached Messages"] = {Value = 10}, ["Debug Print"] = {Value = false},
 }
 dir = {get = function() return {} end, create = function() end}
