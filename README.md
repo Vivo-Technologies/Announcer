@@ -1,4 +1,4 @@
-# Vivo~Announcer 0.4.0.0
+# Vivo~Announcer 0.4.1.0
 
 > Working on this project? Read [HANDOFF.md](HANDOFF.md) first.
 

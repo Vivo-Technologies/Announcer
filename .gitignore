@@ -10,3 +10,5 @@ __pycache__/
 *.log.err
 build.pid
 .DS_Store
+eng_lib/
+tests/nv_test_voice.wav

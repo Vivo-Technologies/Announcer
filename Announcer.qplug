@@ -22,7 +22,7 @@
 -- Every generated message is kept (Cached Messages) so a repeat plays instantly, even if the engine is down.
 -- Lua never touches audio; it writes the file and drives the player's root / filename / play / stop.
 
-BuildVersion = "0.4.0.0"
+BuildVersion = "0.4.1.0"
 
 PluginInfo = {
   Name = "Vivo~Announcer v" .. BuildVersion,
@@ -1463,7 +1463,10 @@ if Controls then
 
   function AnnounceNatural(file, text, voiceId, rate)
     local lib = UnitLibs[voiceId]
-    if not lib then
+    if not lib and next(Libraries) then
+      SetStatus(3, WrongEngineNote())
+      return
+    elseif not lib then
       SetStatus(3, "No voice library selected (upload one, then Rescan Libraries)")
       return
     end
@@ -1492,6 +1495,12 @@ if Controls then
       end
       PlayFile(file, "(natural voice)")
     end)
+  end
+
+  -- the Core has a library, but of the other on-Core kind than the Voice Engine property
+  function WrongEngineNote()
+    local want = Engine == EngineNatural and EngineWordLib or EngineNatural
+    return "The library on the Core is for '" .. want .. "'. Set the Voice Engine property to it (now '" .. Engine .. "')"
   end
 
   function LoadLibraries()
@@ -1528,7 +1537,10 @@ if Controls then
     VoiceLists[EngineNatural] = unitList
     SetVoiceChoices()
     local n = Engine == EngineNatural and #unitList or #list
-    if n == 0 then
+    local other = Engine == EngineNatural and #list or #unitList
+    if n == 0 and other > 0 then
+      SetStatus(3, WrongEngineNote())
+    elseif n == 0 then
       local files = Engine == EngineNatural and "voice.wav" or "words.wav"
       SetStatus(3, "No voice library on the Core: upload " .. files .. " + index.json to " .. WordLibDir .. "/<name>/")
     else
@@ -1538,7 +1550,10 @@ if Controls then
 
   function AnnounceFromLibrary(file, text, voiceId, rate)
     local lib = Libraries[voiceId]
-    if not lib then
+    if not lib and next(UnitLibs) then
+      SetStatus(3, WrongEngineNote())
+      return
+    elseif not lib then
       SetStatus(3, "No word library selected (upload one, then Rescan Libraries)")
       return
     end
