@@ -59,6 +59,21 @@ tail -f build.log               # progress; stop with: kill $(cat build.pid)
 
 **Do not commit** `unitvoice/out/`, `.venv/` or `build.log`. They are in `.gitignore`, and the voice file is about 1.4 GB.
 
+## Mac build: done (2026-12-01)
+
+The full library is built and published as a GitHub Release, not in the repo (`voice.wav` is too big for git):
+**Release `voice-kokoro_heart-2026-12-01`** with `voice.wav`, `index.json` and `SHA256SUMS.txt`.
+
+- Built on an M2 using `mps` (Apple GPU), 2 processes, in **26 min**. The speed test measured 25 s on mps against 27 s on CPU. `run_mac.sh` worked as written.
+- Result: 54,360 units, 5,485 words, 0 failed. `voice.wav` is 1013 MB and `index.json` is 3.1 MB.
+- Offline test of the plugin's Lua against this library (`Announcer_natural_test.lua` with `NV_ROOT` set): **28/28 passed**. The heaviest timer event was about 51k Lua instructions, and the pure-Lua mock loaded the index in 0.5 s.
+- Six test messages. Words spelled out because the library lacks them: "dining", "Honda", "Civic". "Happy birthday to Sarah..." needed no spelling.
+
+**Next (Windows / on a Core):**
+1. Download the release assets with `gh release download voice-kokoro_heart-2026-12-01 --repo pcmims14/vivo-announcer`.
+2. Upload them to the Core under `Audio/WordLib/kokoro_heart/`, press Rescan Libraries, then Clear Cache.
+3. Prove the "Not yet proven" items below.
+
 ## Status
 
 **Prototype (600 sentences plus 1,500 fallback words, 183 MB), tested offline with the plugin's real Lua:**
