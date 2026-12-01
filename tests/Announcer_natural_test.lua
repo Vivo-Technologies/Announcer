@@ -1,147 +1,192 @@
--- Offline runtime test for Announcer.qplug, Natural Voice (unit selection) engine
--- Part 1: a hand-made library (exact expectations): targets, candidates, Viterbi prefers contiguous stretches,
---         pauses, crossfade, WAV, chunked ticks, Stop.
--- Part 2 (when NV_ROOT is set): a real library from unitvoice\build_unitvoice.py; writes samples to NV_OUT.
+-- Offline runtime test for Announcer.qplug, Natural Voice v2 (phone-level unit selection) engine
+-- Part 1: a hand-made library (tests/nv_tinylib.lua): dictionary search, endings, compounds, spelling, site
+--         pronunciations, Viterbi prefers whole recorded stretches, assembling an unrecorded word, phrase-final
+--         units, pauses, pitch-aligned splice, chunked ticks, Stop.
+-- Part 2 (when NV_ROOT is set): a real library from unitvoice/build_phonevoice.py; writes samples to NV_OUT.
 
 TMP = TMP or "."
 Properties = {
-  ["Audio Player"] = {Value = "Built-in"},
-  ["Max Message Length"] = {Value = 500}, ["Cached Messages"] = {Value = 10}, ["Debug Print"] = {Value = false},
+  ["Audio Player"] = {Value = "Built-in"}, ["Max Message Length"] = {Value = 500}, ["Cached Messages"] = {Value = 10},
+  ["Debug Print"] = {Value = false},
 }
 dir = {get = function() return {} end, create = function() end}
 Player = Mock.DefineComponent("Player", {"root", "directory", "filename", "play", "stop", "playing", "status", "gain"})
-Played = 0
-Player.play.EventHandler = function() Played = Played + 1; Player.playing.Boolean = true end
 Controls.Rate.Value = 100
+Controls.CommaPause.Value = 200
+Controls.SentencePause.Value = 380
+Controls.Smoothing.Value = 7
 Mock.LoadScript("../Announcer.qplug")
 AssertEq(StatusCode, 3, "no voice library yet")
+dofile("nv_tinylib.lua")
 
---*** hand-made library ***
--- sentence 1: "the lobby will close"  (units 1-4, contiguous)
--- sentence 2: "the pool will open."   (units 5-8)
--- sentence 3: "lobby" alone           (unit 9, punct stop)
--- each unit = 0.1 s of a constant value = its id * 100, so the output shows which units were used
-local SR = 24000
-local vocab = {"the", "lobby", "will", "close", "pool", "open"}
-local unitsSpec = {
-  {"the", 1, 0, 1, 0, 2}, {"lobby", 1, 0, 0, 1, 3}, {"will", 1, 0, 0, 2, 4}, {"close", 1, 2, 0, 3, 0},
-  {"the", 2, 0, 1, 0, 5}, {"pool", 2, 0, 0, 1, 3}, {"will", 2, 0, 0, 5, 6}, {"open", 2, 2, 0, 3, 0},
-  {"lobby", 3, 2, 1, 0, 0},
-}
-local U = {s = {}, n = {}, sid = {}, p = {}, ini = {}, prv = {}, nxt = {}, f0s = {}, f0e = {}, es = {}, ee = {}, fb = {}}
-local words = {}
-local pcm = {}
-local off = 44
-for id, x in ipairs(unitsSpec) do
-  local b = string.rep(string.pack("<i2", id * 100), 2400)  -- 0.1 s per unit
-  pcm[#pcm + 1] = b
-  U.s[id] = off; U.n[id] = #b; U.sid[id] = x[2]; U.p[id] = x[3]; U.ini[id] = x[4]; U.prv[id] = x[5]; U.nxt[id] = x[6]
-  U.f0s[id] = 200; U.f0e[id] = 200; U.es[id] = -20; U.ee[id] = -20; U.fb[id] = 0
-  off = off + #b
-  words[x[1]] = words[x[1]] or {}
-  table.insert(words[x[1]], id)
+local j, units, di, wo = MakeTinyLib(TMP)
+lib = NvMakeLib(TMP, j, units, di, wo)
+lib.path = TMP .. "/tiny_voice.wav"
+lib.dictPath = TMP .. "/tiny_dict.txt"
+AssertEq(lib.n, 41, "41 recorded sounds")
+
+--*** dictionary on disk ***
+local d = DictOpen(lib.dictPath)
+for w, p in pairs(TinyDict) do
+  AssertEq(DictFind(d, w), p, "dict finds " .. w)
 end
-local data = table.concat(pcm)
-local fh = io.open(TMP .. "/nv_test_voice.wav", "wb")
-fh:write(WavHeader(#data, SR) .. data)
-fh:close()
-lib = NvMakeLib(TMP, {type = "units", rate = SR, vocab = vocab, words = words, u = U, label = "Test"})
-lib.path = TMP .. "/nv_test_voice.wav"
+AssertEq(DictFind(d, "zebra"), nil, "missing word")
+AssertEq(DictFind(d, "a"), nil, "before the first line")
+AssertEq(DictFind(d, "zzz"), nil, "after the last line")
+Assert(ByteLess("#z", "close") and ByteLess("lob", "lobby") and not ByteLess("pool", "pole"), "byte order")
 
--- targets
-local t, sp = NvTargets(lib, Tokenize("The lobby will close. Zq"))
-AssertEq(#t, 4, "4 words (no letter units in this library, so Zq cannot be spelled)")
-AssertEq(t[4].p, 2, "stop after close")
-AssertEq(t[1].ini, 1, "first word is phrase-initial")
-AssertEq(t[2].prv, "the", "prev word")
-AssertEq(t[2].nxt, "will", "next word")
-AssertEq(t[4].nxt, nil, "no next across a stop")
-Assert(#sp == 1 and sp[1] == "zq", "spelled word reported")
+--*** pronunciations: dictionary, endings, compounds, site list ***
+local p, how = NvPronStr(d, "lobby", 0)
+AssertEq(how, "dict", "dictionary word")
+p, how = NvPronStr(d, "pools", 0)
+AssertEq(p, "p\u{2C8}ulz", "plural adds z after a voiced sound")
+AssertEq(how, "parts", "ending rule")
+p = NvPronStr(d, "locks", 0)
+AssertEq(p, "l\u{2C8}Aks", "plural adds s after a voiceless sound")
+p = NvPronStr(d, "closed", 0)
+AssertEq(p, "kl\u{2C8}ozd", "closed = close + d")
+p, how = NvPronStr(d, "lobbypool", 0)
+AssertEq(p, "\u{2C8}lAbi p\u{2C8}ul", "compound split")
+AssertEq(how, "parts", "compound is a guess")
+AssertEq(NvPronStr(d, "zq", 0), nil, "nothing fits")
+Pron = {zq = "pool will"}
+p, how = NvPronStr(d, "zq", 0)
+AssertEq(p, "p\u{2C8}ul wIl", "site pronunciation by sounds-like words")
+AssertEq(how, "override", "override wins")
+Pron = {}
+DictClose(d)
 
--- run a whole build synchronously by advancing the mock clock
+--*** settings and cache tag ***
+ReadSettings()
+AssertEq(SettingsTag(), "", "defaults leave the cache key alone")
+Controls.CommaPause.Value = 300
+Controls.Pronunciations.String = "Ruiz = roo ease\nXochitl=/soUtSil/"
+ReadSettings()
+AssertEq(NvSettings.comma, 0.3, "comma pause from the knob")
+AssertEq(Pron.ruiz, "roo ease", "pronunciation line parsed")
+AssertEq(Pron.xochitl, "/soUtSil/", "phoneme pronunciation parsed")
+Assert(SettingsTag():find("comma300", 1, true) and SettingsTag():find("ruiz=roo ease", 1, true), "tag has changes")
+Controls.CommaPause.Value = 200
+Controls.Pronunciations.String = ""
+ReadSettings()
+
+--*** builds ***
 local function Build(text, rate)
-  local result, errOrSpelled
+  local result, notes
   ReqId = ReqId + 1
-  NvBuildAsync(lib, text, rate or 100, ReqId, function(w, e) result = w; errOrSpelled = e end)
-  for _ = 1, 200 do
-    if result or errOrSpelled then break end
-    Mock.Advance(0.01)
+  NvBuildAsync(lib, text, rate or 100, ReqId, function(w, e) result = w; notes = e end)
+  for _ = 1, 3000 do
+    if result or notes then break end
+    Mock.Advance(0.002)
   end
-  return result, errOrSpelled
+  return result, notes
 end
-local function UnitsIn(wav)
-  local seen = {}
-  local last
-  for k = 45, #wav - 1, 2 do
-    local v = string.unpack("<i2", wav, k)
-    if v ~= 0 and v % 100 == 0 and v ~= last then
-      seen[#seen + 1] = v // 100
-      last = v
-    end
-  end
-  return table.concat(seen, ",")
-end
-
--- the exact sentence exists -> one contiguous stretch 1,2,3,4 (no crossfade, values untouched)
-local wav = Build("The lobby will close.")
-Assert(wav ~= nil, "built")
-AssertEq(UnitsIn(wav), "1,2,3,4", "whole recorded sentence used as one stretch")
-
--- "the pool will close": two recorded stretches with exactly one join (5,6 + 3,4 or 5,6,7 + 4)
-local function Joins(text)
-  local tt = NvTargets(lib, Tokenize(text))
-  local job = {t = tt, cols = {}}
-  for i = 1, #tt do NvStep(lib, job, i) end
+-- non-contiguous joins in the chosen path, ignoring pauses (where silence is inserted anyway)
+local function Plan(text)
+  local job = {lib = lib, t = {{ph = 0, st = 0, p = 2, wid = 0, wpos = 0}}, cols = {}, rc = {}, half = {},
+    spelled = {}, guessed = {}, dict = DictOpen(lib.dictPath)}
+  for _, tok in ipairs(Tokenize(text)) do NvAddToken(job, tok) end
+  DictClose(job.dict)
+  local T = job.t
+  if T[#T].ph ~= 0 then T[#T + 1] = {ph = 0, st = 0, p = 2, wid = 0, wpos = 0} end
+  for i = 1, #T - 1 do Assert(NvStep(job, i), "step " .. i) end
   local path = NvBestPath(job)
-  local j = 0
+  local joins = 0
   for i = 2, #path do
-    if not (path[i] == path[i - 1] + 1 and lib.u.sid[path[i]] == lib.u.sid[path[i - 1]]) then j = j + 1 end
+    if path[i] ~= path[i - 1] + 1 and T[i].ph ~= 0 then joins = joins + 1 end
   end
-  return j, table.concat(path, ",")
+  return joins, table.concat(path, ","), job
 end
-local nj, pth = Joins("The pool will close.")
-AssertEq(nj, 1, "one join only (path " .. pth .. ")")
-wav = Build("The pool will close.")
-local used = UnitsIn(wav)
-Assert(used == "5,6,3,4" or used == "5,6,7,4", "audio follows the path (" .. used .. ")")
 
--- a lone word before a stop prefers the unit recorded before a stop
-wav = Build("Lobby.")
-AssertEq(UnitsIn(wav), "9", "sentence-final unit for a final word")
+-- the exact sentence exists -> one natural stretch, every sound in order
+local nj, pth = Plan("The lobby will close.")
+AssertEq(nj, 0, "recorded sentence: no joins (" .. pth .. ")")
+local wav, notes = Build("The lobby will close.")
+Assert(wav ~= nil, "built")
+AssertEq(UnitsIn(wav), "1,2,3,4,5,6,7,8,9,10,11,12,13,14,15", "whole recorded sentence played as recorded")
+AssertEq(#notes.spelled + #notes.guessed, 0, "nothing spelled or guessed")
 
--- WAV header + crossfade keeps length sane
-local _, riff, _, _, _, fmt, ch, sr, _, _, bits, _, dlen = string.unpack("<c4I4c4c4I4I2I2I4I4I2I2c4I4", wav)
-Assert(fmt == 1 and ch == 1 and sr == SR and bits == 16 and dlen == #wav - 44, "valid WAV")
-local xa = string.rep(string.pack("<i2", 1000), 50)
-local xb = string.rep(string.pack("<i2", 3000), 50)
-local x = NvCrossfade(xa, xb, 10)
-AssertEq(#x, #xa + #xb - 20, "crossfade overlaps n samples")
-local mid = string.unpack("<i2", x, 2 * 45 + 1)
-Assert(mid > 1000 and mid < 3000, "crossfade blends (" .. mid .. ")")
+-- two recordings -> one join, placed mid-sound
+nj, pth = Plan("The pool will close.")
+AssertEq(nj, 1, "one join only (" .. pth .. ")")
 
--- comma in the message but not in the recording -> silence inserted between stretches
+-- a lone final word prefers the recording where it was said before a stop
+local _, pth3 = Plan("Lobby.")
+AssertEq(pth3, "30,31,32,33,34", "phrase-final 'lobby.' recording")
+
+-- a word never recorded ("pole") is assembled from sounds; no spelling
+nj, pth = Plan("The pole will open.")
+Assert(nj >= 1, "pole is assembled (" .. pth .. ")")
+wav, notes = Build("The pole will open.")
+Assert(wav ~= nil and #notes.spelled == 0, "pole needs no spelling")
+
+-- endings / compounds are reported as sounded out; unknown words as spelled
+wav, notes = Build("Lobbypool pools.")
+Assert(wav ~= nil, "guessed words build")
+AssertEq(table.concat(notes.guessed, ","), "lobbypool,pools", "sounded out")
+wav, notes = Build("The zq will close.")
+Assert(wav ~= nil, "spelled word still builds")
+AssertEq(table.concat(notes.spelled, ","), "zq", "spelled out")
+Controls.Pronunciations.String = "zq = pool"
+ReadSettings()
+wav, notes = Build("The zq will close.")
+AssertEq(#notes.spelled, 0, "site pronunciation removes the spelling")
+Controls.Pronunciations.String = ""
+ReadSettings()
+
+-- WAV header
+local _, _, _, _, _, fmt, ch, sr, _, _, bits, _, dlen = string.unpack("<c4I4c4c4I4I2I2I4I4I2I2c4I4", wav)
+Assert(fmt == 1 and ch == 1 and sr == TinySR and bits == 16 and dlen == #wav - 44, "valid WAV")
+
+-- comma in the message: silence of the set length
+local function LongestSilence(w)
+  local run, best = 0, 0
+  for k = 45 + 2 * math.floor(0.12 * TinySR), #w - 2 * math.floor(0.3 * TinySR), 2 do
+    if string.unpack("<i2", w, k) == 0 then run = run + 1 else run = 0 end
+    if run > best then best = run end
+  end
+  return best
+end
 wav = Build("The lobby, will close.")
-local silentRun = 0
-local maxRun = 0
-for k = 45 + 2 * math.floor(0.12 * SR), #wav - 2 * math.floor(0.3 * SR), 2 do
-  if string.unpack("<i2", wav, k) == 0 then silentRun = silentRun + 1 else silentRun = 0 end
-  if silentRun > maxRun then maxRun = silentRun end
-end
-Assert(maxRun >= math.floor(0.15 * SR), "comma pause inserted (" .. maxRun .. " samples)")
+local s1 = LongestSilence(wav)
+Assert(s1 >= math.floor(0.19 * TinySR) and s1 <= math.floor(0.21 * TinySR), "comma pause 200 ms (" .. s1 .. ")")
+Controls.CommaPause.Value = 500
+ReadSettings()
+wav = Build("The lobby, will close.")
+Assert(LongestSilence(wav) >= math.floor(0.49 * TinySR), "comma pause follows the knob")
+Controls.CommaPause.Value = 200
+ReadSettings()
 
--- unknown word in the middle is spelled with letter units if present, else error-free skip
-local w2, sp2 = Build("The lobby will open.")
-Assert(w2 ~= nil, "mixed sentence builds")
+-- pitch-aligned splice: a shifted copy of the same wave lines up by the shift
+do
+  local period = 120
+  local function Wave(n, phase)
+    local t = {}
+    for k = 1, n do t[k] = math.floor(8000 * math.sin(2 * math.pi * (k + phase) / period)) end
+    return string.pack("<" .. string.rep("i2", n), table.unpack(t))
+  end
+  local r = {parts = {Wave(600, 0)}, win = 168, maxlag = 144}
+  local clip = Wave(800, 600 + 40)  -- continues the wave 40 samples ahead
+  local rest = NvSplice(r, clip)
+  local joined = r.parts[1] .. rest
+  local worst = 0
+  for k = 1, #joined // 2 - 1 do
+    local a = string.unpack("<i2", joined, 2 * k - 1)
+    local b = string.unpack("<i2", joined, 2 * k + 1)
+    worst = math.max(worst, math.abs(b - a))
+  end
+  Assert(worst < 600, "spliced wave stays smooth (largest step " .. worst .. ")")
+end
 
 -- Stop during a build: no callback
 ReqId = ReqId + 1
 local called = false
-NvBuildAsync(lib, "The lobby will close. The pool will open. The lobby will open.", 100, ReqId, function() called = true end)
+NvBuildAsync(lib, "The lobby will close. The pool will open.", 100, ReqId, function() called = true end)
 ReqId = ReqId + 1  -- as Stop does
 Mock.Advance(1)
 Assert(not called, "cancelled build never finishes")
 
--- cost of the heaviest tick (bounded by NvStepsPerTick)
+-- heaviest timer event
 local maxTick = 0
 do
   local done = false
@@ -149,20 +194,22 @@ do
   local id = ReqId
   local n0 = 0
   debug.sethook(function() n0 = n0 + 1 end, "", 1)
-  NvBuildAsync(lib, "The lobby will close. The pool will open. The pool will close.", 100, id, function() done = true end)
+  NvBuildAsync(lib, "The lobby will close. The pool will open. The pole, the zq, the lobbypool.", 100, id,
+    function() done = true end)
   debug.sethook()
   maxTick = n0
-  for _ = 1, 50 do
+  for _ = 1, 2000 do
     if done then break end
     local n = 0
     debug.sethook(function() n = n + 1 end, "", 1)
-    Mock.Advance(0.002)
+    Mock.Advance(0.001)  -- one timer callback
     debug.sethook()
     if n > maxTick then maxTick = n end
   end
   Assert(done, "chunked build finished")
 end
 Mock.realprint("Natural Voice: heaviest timer event (tiny library) = " .. maxTick .. " Lua instructions")
+RemoveTinyLib(TMP)
 
 --*** Part 2: a real library ***
 if NV_ROOT then
@@ -174,36 +221,38 @@ if NV_ROOT then
   end
   local t0 = os.clock()
   Mock.Press(Controls.RefreshVoices)
-  Mock.realprint(string.format("Index load: %.2f s (mock JSON is pure Lua; C on the Core)", os.clock() - t0))
+  Mock.realprint(string.format("Library load: %.2f s (mock JSON is pure Lua; C on the Core)", os.clock() - t0))
   AssertEq(StatusCode, 0, "real library found")
-  local L = UnitLibs[NV_NAME]
+  local L = PhoneLibs[NV_NAME]
   local heaviest = 0
   for k, msg in ipairs(NV_MESSAGES) do
-    local res, sp
+    local res, nt
     ReqId = ReqId + 1
     local id = ReqId
     local n = 0
+    local ticks = 0
     debug.sethook(function() n = n + 1 end, "", 1)
-    NvBuildAsync(L, msg, 100, id, function(w, e) res = w; sp = e end)
+    NvBuildAsync(L, msg, 100, id, function(w, e) res = w; nt = e end)
     debug.sethook()
     heaviest = math.max(heaviest, n)
-    for _ = 1, 400 do
-      if res or sp then break end
+    for _ = 1, 20000 do
+      if res or nt then break end
       n = 0
       debug.sethook(function() n = n + 1 end, "", 1)
-      Mock.Advance(0.002)
+      Mock.Advance(0.001)  -- one timer callback
       debug.sethook()
+      ticks = ticks + 1
       heaviest = math.max(heaviest, n)
     end
-    Assert(res ~= nil, "built: " .. msg)
+    Assert(res ~= nil, "built: " .. msg .. (type(nt) == "string" and (" - " .. nt) or ""))
     if res then
       local f = io.open(NV_OUT .. "/natural_" .. k .. ".wav", "wb")
       f:write(res)
       f:close()
-      Mock.realprint(string.format("natural_%d.wav  %.1f s  spelled: %s  | %s", k, (#res - 44) / 2 / L.rate,
-        type(sp) == "table" and table.concat(sp, ",") or "", msg))
+      Mock.realprint(string.format("natural_%d.wav  %.1f s  %d ticks  spelled: %s  sounded out: %s | %s", k,
+        (#res - 44) / 2 / L.rate, ticks, table.concat(nt.spelled, ","), table.concat(nt.guessed, ","), msg))
     end
   end
   Mock.realprint("Natural Voice: heaviest timer event (real library) = " .. heaviest .. " Lua instructions")
-  Assert(heaviest < 150000, "every timer event stays well under the watchdog")
+  Assert(heaviest < 85000, "every timer event stays under the 85k watchdog margin")
 end

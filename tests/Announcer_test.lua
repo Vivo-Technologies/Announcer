@@ -1,6 +1,6 @@
 -- Offline runtime test for Announcer.qplug (Natural Voice only) with the Built-in player
 -- (run: py <KIT>\tools\run_test.py tests\Announcer_test.lua)
--- Covers: no services left, CleanText, CacheFile, no library -> status, Rescan finds a library, old-type library
+-- Covers: no services left, Setup controls, CleanText, CacheFile, no library -> status, Rescan finds a library, old-type library
 -- skipped, empty message, Announce -> build -> save -> play, cache hit, prune, Level, Stop cancels a build,
 -- player that never starts, Clear Cache.
 
@@ -19,7 +19,10 @@ Player = Mock.DefineComponent("Player", {"root", "directory", "filename", "play"
 Played, Stopped = 0, 0
 Player.play.EventHandler = function() Played = Played + 1; Player.playing.Boolean = true end
 Player.stop.EventHandler = function() Stopped = Stopped + 1; Player.playing.Boolean = false end
-Controls.Rate.Value = 100  -- Designer DefaultValue (the mock starts at 0)
+Controls.Rate.Value = 100  -- Designer DefaultValues (the mock starts at 0)
+Controls.CommaPause.Value = 200
+Controls.SentencePause.Value = 380
+Controls.Smoothing.Value = 7
 
 Mock.LoadScript("../Announcer.qplug")
 
@@ -55,41 +58,29 @@ Assert(CacheFile("kokoro_heart", 100, "Lobby closed") ~= f1, "text changes the f
 
 --*** no library yet ***
 AssertEq(StatusCode, 3, "no library -> not present")
-Assert(Controls.Status.String:find("voice.wav", 1, true) ~= nil, "status says what to upload")
+Assert(Controls.Status.String:find("WordLib", 1, true) ~= nil, "status says where to upload")
 Mock.Press(Controls.Message, "hello")
 Mock.Press(Controls.Announce)
 AssertEq(StatusCode, 3, "announce without a library")
 
---*** a tiny library: sentence "the lobby will close." + "hello." ***
-local SR = 24000
-local words = {"the", "lobby", "will", "close", "hello"}
-local pcm, off = {}, 44
-local U = {s = {}, n = {}, sid = {}, p = {}, ini = {}, prv = {}, nxt = {}, f0s = {}, f0e = {}, es = {}, ee = {}, fb = {}}
-local spec = {{1, 0, 1, 0, 2}, {1, 0, 0, 1, 3}, {1, 0, 0, 2, 4}, {1, 2, 0, 3, 0}, {2, 2, 1, 0, 0}}
-local wl = {}
-for id, x in ipairs(spec) do
-  local b = string.rep(string.pack("<i2", id * 100), 2400)
-  pcm[#pcm + 1] = b
-  U.s[id] = off; U.n[id] = #b; U.sid[id] = x[1]; U.p[id] = x[2]; U.ini[id] = x[3]; U.prv[id] = x[4]; U.nxt[id] = x[5]
-  U.f0s[id] = 200; U.f0e[id] = 200; U.es[id] = -20; U.ee[id] = -20; U.fb[id] = 0
-  off = off + #b
-  wl[words[id]] = {id}
-end
-local data = table.concat(pcm)
-local fh = io.open(TMP .. "/heart_voice.wav", "wb")
-fh:write(WavHeader(#data, SR) .. data)
-fh:close()
+--*** a tiny v2 library (tests/nv_tinylib.lua): "the lobby will close.", "the pool will open.", "hello." ***
+dofile("nv_tinylib.lua")
+local j, units, di, wo = MakeTinyLib(TMP)
 Folders[WordLibDir] = {{name = "heart", type = "directory"}, {name = "lessac", type = "directory"},
-  {name = "readme.txt", type = "file"}}
-Files[WordLibDir .. "/heart/index.json"] = rapidjson.encode({type = "units", rate = SR, label = "Heart (US, female)",
-  vocab = words, words = wl, u = U})
+  {name = "kokoro_old", type = "directory"}, {name = "readme.txt", type = "file"}}
+Files[WordLibDir .. "/heart/index.json"] = rapidjson.encode(j)
+Files[WordLibDir .. "/heart/units.bin"] = units
+Files[WordLibDir .. "/heart/di.bin"] = di
+Files[WordLibDir .. "/heart/wo.bin"] = wo
 Files[WordLibDir .. "/lessac/index.json"] = rapidjson.encode({rate = 22050, words = {hi = {44, 100}}})  -- old type
+Files[WordLibDir .. "/kokoro_old/index.json"] = rapidjson.encode({type = "units", rate = 24000, u = {s = {}}})  -- 0.5
 Mock.Press(Controls.RefreshVoices)
 AssertEq(StatusCode, 0, "library found")
-AssertEq(Controls.Status.String, "Ready, 1 voice", "old Word Library folder is skipped")
+AssertEq(Controls.Status.String, "Ready, 1 voice", "old Word Library and 0.5 word-based folders are skipped")
 AssertEq(#Controls.Voice.Choices, 1, "one voice")
 AssertEq(Controls.Voice.String, "Heart (US, female)", "voice selected")
-UnitLibs.heart.path = TMP .. "/heart_voice.wav"
+PhoneLibs.heart.path = TMP .. "/tiny_voice.wav"
+PhoneLibs.heart.dictPath = TMP .. "/tiny_dict.txt"
 
 --*** empty message ***
 Mock.Press(Controls.Message, "   ")
@@ -173,4 +164,4 @@ for p in pairs(Files) do
   if p:find("^media/Audio/Announce/A_") then left = left + 1 end
 end
 AssertEq(left, 0, "cached files removed")
-os.remove(TMP .. "/heart_voice.wav")
+RemoveTinyLib(TMP)

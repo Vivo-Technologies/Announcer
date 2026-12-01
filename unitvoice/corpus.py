@@ -13,7 +13,7 @@ Version 0.1.0.0  Vivo Technologies
 import random
 import re
 
-__version__ = "0.1.0.0"
+__version__ = "0.2.0.0"
 
 ONES = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"]
 MINUTES = ["o'clock", "oh five", "ten", "fifteen", "twenty", "twenty five", "thirty", "thirty five", "forty",
@@ -191,6 +191,181 @@ TEMPLATES = [
 ]
 
 
+# 0.2: wider fillers and free-standing sentences, so the phone inventory covers everyday speech (names, food,
+# sports, school, health care, worship, retail, transit, weather) and not only the templates above.
+FOODS = ["tacos", "pizza", "grilled chicken", "pasta", "salad", "hamburgers", "hot dogs", "soup and sandwiches",
+         "fried rice", "barbecue", "pancakes", "waffles", "chili", "enchiladas", "fish and chips", "lasagna",
+         "turkey and stuffing", "cookies", "ice cream", "coffee and donuts", "fresh fruit", "bagels", "nachos"]
+SPORTS = ["soccer", "football", "basketball", "baseball", "softball", "volleyball", "hockey", "lacrosse", "tennis",
+          "golf", "swim", "track", "wrestling", "cross country", "cheer", "dance", "robotics", "chess", "debate"]
+LEVELS = ["varsity", "junior varsity", "freshman", "middle school", "boys", "girls", "intramural"]
+HOLIDAYS = ["Thanksgiving", "Christmas", "New Year's Day", "Memorial Day", "Labor Day", "Independence Day",
+            "Martin Luther King Day", "Presidents Day", "Veterans Day", "Easter", "spring break", "winter break"]
+MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
+          "November", "December"]
+FIRST2 = ["angela", "maria", "jose", "luis", "carlos", "sofia", "isabella", "mia", "ethan", "noah", "liam", "lucas",
+          "aiden", "chloe", "zoe", "nathan", "hannah", "victoria", "gabriel", "samuel", "benjamin", "elijah",
+          "dylan", "evelyn", "abigail", "harper", "aaliyah", "jamal", "darnell", "keisha", "priya", "raj", "wei",
+          "mei", "hiroshi", "yuki", "ahmed", "fatima", "omar", "layla", "ivan", "olga", "fernando", "lucia"]
+LAST2 = ["ruiz", "hernandez", "lopez", "gonzalez", "perez", "sanchez", "ramirez", "torres", "flores", "rivera",
+         "nguyen", "kim", "patel", "singh", "chen", "wang", "nakamura", "tanaka", "khan", "ali", "cohen",
+         "murphy", "o'brien", "kelly", "sullivan", "russo", "rossi", "schmidt", "mueller", "johansson", "novak",
+         "kowalski", "petrov", "okafor", "mensah", "adams", "baker", "carter", "mitchell", "roberts", "turner",
+         "phillips", "campbell", "parker", "evans", "edwards", "collins", "stewart", "morris", "reed", "cook"]
+TITLES = ["Doctor", "Mister", "Miss", "Missus", "Professor", "Coach", "Pastor", "Father", "Officer", "Nurse"]
+
+
+def name2(r):
+    return (pick(r, FIRST + FIRST2) + " " + pick(r, LAST + LAST2)).title()
+
+
+TEMPLATES += [
+    lambda r: "Will the parent of %s please come to the front office." % name2(r),
+    lambda r: "%s %s, please call extension %s." % (pick(r, TITLES), name2(r).split()[1], pick(r, COUNT[:20])),
+    lambda r: "Please welcome our keynote speaker, %s %s, to the stage." % (pick(r, TITLES), name2(r)),
+    lambda r: "Today for lunch, the cafeteria is serving %s and %s." % (pick(r, FOODS), pick(r, FOODS)),
+    lambda r: "Congratulations to the %s %s team on winning the %s." % (pick(r, LEVELS), pick(r, SPORTS),
+                                                                       pick(r, ["state championship", "district title",
+                                                                                "conference final", "tournament",
+                                                                                "game last night"])),
+    lambda r: "The %s game against %s has been moved to %s." % (pick(r, SPORTS), name2(r).split()[1].title() + " High",
+                                                                pick(r, DAYS).title()),
+    lambda r: "The office will be closed on %s for %s." % (pick(r, DAYS).title(), pick(r, HOLIDAYS)),
+    lambda r: "School will be closed from %s through %s for %s." % (pick(r, DAYS).title(), pick(r, DAYS).title(),
+                                                                     pick(r, HOLIDAYS)),
+    lambda r: "Registration for %s opens on %s %s." % (pick(r, ["summer camp", "fall sports", "the spring league",
+                                                                "swim lessons", "the after school program"]),
+                                                       pick(r, MONTHS), pick(r, ORDINAL)),
+    lambda r: "%s, your table for %s is ready." % (name2(r), pick(r, COUNT[:8])),
+    lambda r: "%s, your order is ready at the counter." % name2(r),
+    lambda r: "%s, your prescription is ready at the pharmacy window." % name2(r),
+    lambda r: "Code %s, %s. Code %s, %s." % ((lambda c, w: (c, w, c, w))(pick(r, ["blue", "red", "gray", "silver",
+                                                                                "orange", "yellow"]), where(r))),
+    lambda r: "Flight %s to %s is now boarding at gate %s." % (pick(r, COUNT), pick(r, CITIES), pick(r, COUNT[:20])),
+    lambda r: "The train to %s will depart from track %s." % (pick(r, CITIES), pick(r, COUNT[:12])),
+    lambda r: "The %s service will begin in %s in the %s." % (pick(r, ["worship", "morning", "evening", "memorial",
+                                                                     "prayer"]), pick(r, DURATIONS),
+                                                            pick(r, ["sanctuary", "chapel", "fellowship hall"])),
+    lambda r: "A %s warning is in effect until %s." % (pick(r, ["tornado", "severe thunderstorm", "flash flood",
+                                                               "winter storm", "heat"]), time_phrase(r)),
+    lambda r: "Shoppers, today only, %s are %s percent off in %s." % (
+        pick(r, ["all shoes", "kitchen appliances", "winter coats", "school supplies", "televisions", "toys"]),
+        pick(r, ["ten", "twenty", "twenty five", "thirty", "forty", "fifty"]),
+        pick(r, ["aisle " + c for c in COUNT[:12]] + ["the back of the store", "the garden center"])),
+    lambda r: "The %s will be held in %s on %s %s at %s." % (pick(r, ["blood drive", "book fair", "bake sale",
+                                                                    "science fair", "job fair", "talent show",
+                                                                    "spring concert", "graduation rehearsal"]),
+                                                           where(r), pick(r, MONTHS), pick(r, ORDINAL),
+                                                           time_phrase(r)),
+]
+CITIES = ["Chicago", "Atlanta", "Dallas", "Denver", "Boston", "Seattle", "Phoenix", "Miami", "Nashville", "Orlando",
+          "Houston", "Austin", "Charlotte", "Philadelphia", "San Diego", "Las Vegas", "New York", "Los Angeles"]
+
+# free-standing sentences: everyday announcement speech outside the templates
+GENERAL = """
+This is a lockdown. Lock doors, turn off lights, and remain silent until further notice.
+This is a lockout. All exterior doors are locked, and classes will continue as normal.
+Please hold all questions until the end of the presentation.
+We are experiencing technical difficulties. Please stand by.
+The parking lot will be repaved this weekend, so please park on the street.
+Please be careful, the floors are wet near the main entrance.
+Do not run in the hallways, and please keep to the right.
+Thank you for shopping with us today. We hope to see you again soon.
+Our clearance sale continues through the weekend, with new markdowns every day.
+Please remember to wash your hands before returning to work.
+Flu shots are available in the nurse's office every Tuesday and Thursday morning.
+Visitors must wear a badge at all times while in the building.
+The quiet study area is located on the second floor, next to the elevators.
+Please return all library books by Friday afternoon.
+The fitness center will offer free personal training sessions this month.
+A reminder that the dress code is business casual for the conference.
+The shuttle bus runs every fifteen minutes between the hotel and the convention center.
+Complimentary breakfast is served in the lobby from six thirty until nine thirty.
+Please do not feed the animals, and stay behind the yellow line.
+The fireworks show will begin at dusk over the lake.
+Food trucks are parked along the east side of the field.
+Please put your phones on silent and enjoy the show.
+The concession stand will close at the end of the third quarter.
+Please rise for the national anthem.
+Please join us in a moment of silence.
+Let's give a warm welcome to our graduating seniors and their families.
+Report cards will be mailed home next week.
+Parent teacher conferences will be held on Thursday evening in the gymnasium.
+Buses are running about twenty minutes late this afternoon because of traffic.
+Car riders, please wait inside until your name is called.
+Walkers are dismissed through the north doors.
+The early release schedule is in effect today.
+Picture day is tomorrow, so remember to smile.
+The spelling bee finals will take place in the library after school.
+Yearbooks are on sale now in the main office.
+The choir will perform at the holiday concert next Friday.
+Practice is cancelled today because of lightning in the area.
+All athletes must turn in their physical forms before the first practice.
+The weight room is open to students before school.
+Please clean up your table before leaving the cafeteria.
+The vending machines are out of order. We apologize for the inconvenience.
+The hospital cafeteria is open twenty four hours a day.
+Visiting hours in the intensive care unit are limited to two guests at a time.
+For the comfort of all patients, please keep your voices down.
+The pharmacy will close early today at four o'clock.
+Please have your insurance card ready at check in.
+The chapel is open for quiet prayer and reflection.
+The emergency department entrance is on the south side of the building.
+The blood drive needs volunteers, so please sign up at the front desk.
+Our worship team invites you to stand and sing along.
+Childcare is available for children under five in room twelve.
+Coffee and refreshments will be served in the fellowship hall after the service.
+The youth group will meet in the gym on Wednesday night.
+Please silence your cell phones as we prepare for worship.
+The store will open one hour late on Sunday for inventory.
+Our self checkout lanes are open at the front of the store.
+A sales associate is needed in electronics.
+Cleanup is needed on aisle seven.
+Price checks can be done at any of our scanners.
+The garden center has fresh flowers and plants for the season.
+Please keep your children with you at all times.
+We have a lost child who is looking for their mother near the service desk.
+Please return shopping carts to the cart corrals in the parking lot.
+The northbound train is running about ten minutes behind schedule.
+Please stand clear of the closing doors.
+Mind the gap between the train and the platform.
+The next stop is Central Station, with connections to the airport.
+Please move all the way to the back of the bus.
+For your safety, please hold on to the handrail.
+Smoking, vaping and open flames are not allowed on the platform.
+Unattended bags will be removed and may be destroyed.
+Passengers with small children may now board.
+Please have your boarding pass and identification ready.
+The overhead bins are full, so remaining bags will be checked at the gate.
+A severe thunderstorm is approaching from the west.
+Please move indoors and stay away from windows.
+Lightning has been detected within ten miles. All outdoor activities are suspended.
+The heat index today is over one hundred degrees, so please drink plenty of water.
+Snow has closed several roads, and the office will open at ten.
+A power outage is affecting the east wing. Crews are working to restore service.
+The water will be shut off for repairs between noon and two o'clock.
+The network will be down for maintenance tonight from ten until midnight.
+Please log off your computers before you leave.
+The quarterly town hall will be streamed live for remote employees.
+Benefits enrollment closes on Friday, so please make your selections soon.
+Happy birthday to everyone celebrating this month.
+Join us in the break room for cake at three o'clock.
+Thank you to our volunteers, who make every event possible.
+The raffle winners will be announced at the end of the evening.
+Tickets for the gala are available at the box office.
+The silent auction closes in fifteen minutes.
+The award for employee of the month goes to our facilities team.
+The guest wireless network name and password are posted at the front desk.
+Please make sure all emergency exits remain clear at all times.
+If you see something, say something. Report suspicious activity to security.
+The building is equipped with security cameras for your safety.
+Please do not prop open any exterior doors.
+An ambulance is on the way. Please keep the hallway clear.
+A medical emergency is in progress in the lobby. Please avoid the area.
+Thank you, and have a wonderful weekend.
+""".strip().splitlines()
+
+
 def build_corpus(n=6000, seed=1, extra_path=None):
     """n sentence groups (a greeting / body / closing mix, like a real announcement), no duplicates"""
     r = random.Random(seed)
@@ -203,6 +378,11 @@ def build_corpus(n=6000, seed=1, extra_path=None):
                 if line and line not in seen:
                     seen.add(line)
                     out.append(line)
+    for line in GENERAL:
+        line = line.strip()
+        if line and line not in seen:
+            seen.add(line)
+            out.append(line)
     tries = 0
     while len(out) < n and tries < n * 20:
         tries += 1

@@ -1,4 +1,4 @@
-# Vivo~Announcer 0.5.0.0
+# Vivo~Announcer 0.6.0.0
 
 > Working on this project? Read [HANDOFF.md](HANDOFF.md) first.
 
@@ -6,11 +6,25 @@ A Q-SYS plugin for text-to-speech announcements that runs **entirely on the Core
 
 ## How it sounds natural
 
-The plugin uses hybrid unit selection over a corpus read by the Kokoro neural voice. For each word, the Core picks the recording that fits its spot and joins best, so most of an announcement plays as long natural stretches.
+Natural Voice v2 is phone-level unit selection over a corpus read by the Kokoro neural voice.
 
+- **Known words and phrases play as recorded.** The library stores every sound (phoneme) Kokoro spoke, and sounds that were spoken next to each other join for free. Whole words and sentences that the corpus has therefore come out in one piece.
+- **Any other word is built sound by sound**, from its pronunciation. This includes names the corpus never had. Pronunciations come from a dictionary of about 150,000 words made with Kokoro's own pronouncer, plus rules for endings (`-s`, `-ed`, `-ing`...) and compound words (`lockdown` = `lock` + `down`).
+- **Joins land in the middle of a sound**, where speech is steady, and are lined up with the voice's pitch cycle before the crossfade.
 - **Numbers, times and symbols** are read as words: `10:30am`, `3rd`, `1,250`, `50%`, `&`.
-- **Words not in the library** are spelled out letter by letter, and Status names them.
-- **Rate** scales the pauses.
+- Status names any word that had to be **sounded out** from parts or **spelled out**. Fix those on the Setup page.
+
+## Setup page
+
+| Control | What it does | Default |
+|---|---|---|
+| Comma pause ms | Silence at a comma | 200 |
+| Sentence pause ms | Silence at `.` `!` `?` `;` `:` | 380 |
+| Join smoothing ms | Crossfade length at each join (0 = hard cut) | 7 |
+| Pronunciations | One per line: `word = sounds like words`, for example `Ruiz = roo ease` or `Xochitl = so cheat`. Experts can give phonemes between slashes. | empty |
+| Rescan Libraries / Clear Cache | Reload voices / delete cached messages | |
+
+**Rate** (Announce page) scales the pauses.
 
 ## Properties
 
@@ -21,26 +35,23 @@ The plugin uses hybrid unit selection over a corpus read by the Kokoro neural vo
 | Cached Messages | 2 to 200 | 50 |
 | Debug Print | Yes / No | No |
 
-Every message is cached by voice, rate and text, so a repeated message plays at once.
+Every message is cached by voice, rate, text and Setup values, so a repeated message plays at once.
 
 ## Put the voice on the Core
 
-1. Download `voice.wav` and `index.json` from the latest `voice-*` release of this repo, for example with `gh release download voice-kokoro_heart-2026-12-01 --repo pcmims14/vivo-announcer`.
-2. In Core Manager, go to **Files > Audio** and create the folder `WordLib/kokoro_heart`. Upload both files into it.
+1. Download every file of the latest `voice-*-v2` release of this repo, for example with `gh release download voice-kokoro_heart_v2-2026-12-01 --repo pcmims14/vivo-announcer`.
+2. In Core Manager, go to **Files > Audio** and create the folder `WordLib/kokoro_heart_v2`. Upload all six files into it: `voice.wav`, `units.bin`, `di.bin`, `wo.bin`, `dict.txt` and `index.json`.
 3. Press **Rescan Libraries** (Setup page) or redeploy, then press **Clear Cache**.
 
-Each folder under `WordLib` becomes one Voice.
+Each folder under `WordLib` becomes one Voice. Libraries from 0.5 and earlier (word-based) are skipped.
 
 ## Build a voice
 
-Use `unitvoice/build_unitvoice.py`, or `unitvoice/run_mac.sh` on a Mac. See HANDOFF.md for details. To add site-specific sentences, put them one per line in a text file and pass it with `--extra my_sentences.txt`.
+Use `unitvoice/build_phonevoice.py`, or `unitvoice/run_mac.sh` on a Mac. To add site-specific sentences, put them one per line in a text file and pass it with `--extra my_sentences.txt`. Real announcements for the client give the largest gain, because whole matching sentences then play exactly as Kokoro spoke them.
 
 ## Files
 
 - `Announcer.qplug`: the plugin.
-- `unitvoice/`: the voice library builder.
-- `tests/`: offline tests. Run them with `py <qsys-kit>\tools\run_test.py tests\Announcer_test.lua tests\Announcer_named_test.lua tests\Announcer_natural_test.lua`.
-- `samples/`:
-  - `full_N.wav` is the full library as built by the Core's code.
-  - `natural_N.wav` is the prototype.
-  - `kokoro_reference_N.wav` is Kokoro reading live.
+- `unitvoice/`: the voice library builder (`build_phonevoice.py`, `corpus.py`, `run_mac.sh`).
+- `tests/`: offline tests. Run them with `py <qsys-kit>/tools/run_test.py tests/Announcer_test.lua tests/Announcer_named_test.lua tests/Announcer_natural_test.lua`.
+- `samples/`: listening samples.

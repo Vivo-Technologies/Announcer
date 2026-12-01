@@ -4,16 +4,18 @@
 --
 -- Text-to-speech announcements that run entirely on the Q-SYS Core: no internet, no server, no paid service.
 --   Type a message (UCI text box = on-screen keyboard), pick a Voice, press Announce.
---   Natural Voice: hybrid unit selection over a Kokoro-read corpus stored on the Core
---   (media/Audio/WordLib/<name>/voice.wav + index.json, made by unitvoice\build_unitvoice.py).
---   The Core picks and joins whole natural stretches, saves the result in media/Audio/Announce/ and plays it.
+--   Natural Voice v2: phone-level unit selection over a Kokoro-read corpus stored on the Core
+--   (media/Audio/WordLib/<name>/: voice.wav, units.bin, di.bin, wo.bin, dict.txt, index.json, made by
+--   unitvoice/build_phonevoice.py). Known words and phrases play as recorded; any other word is built sound by
+--   sound from its pronunciation. The result is saved in media/Audio/Announce/ and played.
+-- Setup page: pause lengths, join smoothing and site Pronunciations ("Ruiz = roo ease", one per line).
 -- Audio Player (property):
 --   Built-in              an embedded 1-track Audio Player wired to the plugin's "Audio Output" pin
 --   Named Component       an Audio Player elsewhere in the design, picked by Code Name (Script Access on)
 -- Every generated message is kept (Cached Messages) so a repeat plays instantly.
 -- Lua never touches the player's audio; it writes the file and drives the player's root / filename / play / stop.
 
-BuildVersion = "0.5.0.0"
+BuildVersion = "0.6.0.0"
 
 PluginInfo = {
   Name = "Vivo~Announcer v" .. BuildVersion,
@@ -97,6 +99,13 @@ function GetControls(props)
   table.insert(ctrls, {Name = "Status", ControlType = "Indicator", IndicatorType = "Status", PinStyle = "Output", UserPin = true})
   table.insert(ctrls, {Name = "ClearCache", ControlType = "Button", ButtonType = "Trigger", PinStyle = "Input", UserPin = true})
   table.insert(ctrls, {Name = "RefreshVoices", ControlType = "Button", ButtonType = "Trigger", PinStyle = "Input", UserPin = true})
+  table.insert(ctrls, {Name = "CommaPause", ControlType = "Knob", ControlUnit = "Integer", Min = 0, Max = 1000,
+    DefaultValue = 200, PinStyle = "Both", UserPin = true})
+  table.insert(ctrls, {Name = "SentencePause", ControlType = "Knob", ControlUnit = "Integer", Min = 0, Max = 2000,
+    DefaultValue = 380, PinStyle = "Both", UserPin = true})
+  table.insert(ctrls, {Name = "Smoothing", ControlType = "Knob", ControlUnit = "Integer", Min = 0, Max = 20,
+    DefaultValue = 7, PinStyle = "Both", UserPin = true})
+  table.insert(ctrls, {Name = "Pronunciations", ControlType = "Text", PinStyle = "Both", UserPin = true})
   if props["Audio Player"].Value == PlayerNamed then
     table.insert(ctrls, {Name = "PlayerName", ControlType = "Text", PinStyle = "Both", UserPin = true})
   end
@@ -108,7 +117,7 @@ function GetControlLayout(props)
   local graphics = {}
   local page = PageNames[props["page_index"].Value]
   local w = 420
-  local h = 292
+  local h = page == "Setup" and 470 or 292
   local fg = {230, 235, 240}
   local grey = {150, 160, 172}
   local box = {12, 14, 17}
@@ -171,6 +180,20 @@ function GetControlLayout(props)
     Btn("ClearCache", "Clear Cache", 140, y, 130, 24, {120, 90, 60})
     table.insert(graphics, {Type = "Label", Text = "Every message is saved in media/Audio/Announce so a repeat plays at once.",
       FontSize = 9, HTextAlign = "Left", Color = grey, Position = {8, y + 30}, Size = {w - 16, 14}})
+    y = y + 56
+    Label("Comma pause ms", 8, y, 110, 10)
+    Label("Sentence pause ms", 140, y, 120, 10)
+    Label("Join smoothing ms", 280, y, 120, 10)
+    layout["CommaPause"] = {PrettyName = "Comma Pause", Style = "Knob", Color = accent, Position = {8, y + 18}, Size = {36, 36}}
+    layout["SentencePause"] = {PrettyName = "Sentence Pause", Style = "Knob", Color = accent, Position = {140, y + 18},
+      Size = {36, 36}}
+    layout["Smoothing"] = {PrettyName = "Smoothing", Style = "Knob", Color = accent, Position = {280, y + 18},
+      Size = {36, 36}}
+    y = y + 64
+    Label("Pronunciations, one per line:  Ruiz = roo ease   (sounds-like words)", 8, y, w - 16, 10)
+    layout["Pronunciations"] = {PrettyName = "Pronunciations", Style = "Text", Color = box, TextColor = fg, FontSize = 12,
+      HTextAlign = "Left", VTextAlign = "Top", WordWrap = true, CornerRadius = 4, StrokeWidth = 0,
+      Position = {8, y + 18}, Size = {w - 16, h - y - 56}}
   end
   return layout, graphics
 end
@@ -597,152 +620,426 @@ if Controls then
     return out
   end
 
-  -- word -> list of library keys (fallbacks: no apostrophe, possessive / plural base, then spelled out)
-  function LookupWord(words, w)
-    if words[w] then
-      return {w}, false
-    end
-    local tries = {w:gsub("'", ""), w:match("^(.-)'s$"), w:match("^(.-)s$"), w:match("^(.-)es$")}
-    for i = 1, 4 do
-      local t = tries[i]
-      if t and t ~= "" and words[t] then
-        return {t}, false
-      end
-    end
-    local keys = {}
-    for ch in w:gsub("[^%a]", ""):sub(1, 16):gmatch("%a") do
-      if words["#" .. ch] then
-        table.insert(keys, "#" .. ch)
-      end
-    end
-    return keys, true
-  end
-
   function WavHeader(nBytes, rate)
     return string.pack("<c4I4c4c4I4I2I2I4I4I2I2c4I4", "RIFF", 36 + nBytes, "WAVE", "fmt ", 16, 1, 1, rate, rate * 2, 2, 16,
       "data", nBytes)
   end
 
   function Silence(seconds, rate)
-    return string.rep("\0\0", math.floor(seconds * rate + 0.5))
+    return string.rep("\0\0", math.floor(math.max(0, seconds) * rate + 0.5))
   end
 
-  -- read len bytes at offset of a file (the library's voice.wav)
+  -- read len bytes at offset of a file (the library's voice.wav / dict.txt)
   function FsReadRange(fh, offset, len)
     fh:seek("set", offset)
     return fh:read(len)
   end
 
-  -- voice libraries: media/Audio/WordLib/<name>/index.json + voice.wav
+  -- voice libraries: media/Audio/WordLib/<name>/ (index.json, units.bin, di.bin, wo.bin, dict.txt, voice.wav)
   WordLibDir = "media/Audio/WordLib"
-  UnitLibs = {}
+  PhoneLibs = {}
 
-  --*** Natural Voice: hybrid unit selection (unitvoice\build_unitvoice.py makes the library) ***
-  -- Every word of the corpus is a "unit" with its context. For each word of a message the Core keeps the NvK
-  -- candidates that fit best (target cost), then a Viterbi search picks the path with the lowest target + join
-  -- cost. Units spoken next to each other in the corpus join for free, so long natural stretches win.
-  NvK = 14            -- candidates kept per word
-  NvGather = 48       -- most candidates scored per word (bounded work per word)
-  NvStepsPerTick = 2  -- Viterbi steps per timer event (keeps every event small)
-  NvXfade = 0.008     -- seconds of crossfade at a join
+  --*** Natural Voice v2: phone-level unit selection (unitvoice/build_phonevoice.py makes the library) ***
+  -- Every phoneme Kokoro spoke in the corpus is a unit (units.bin). A message becomes phonemes (dict.txt is
+  -- binary-searched on disk, never loaded), then a Viterbi search picks DIPHONES - middle of one phoneme to the
+  -- middle of the next - that fit (target cost) and join (join cost) best. Diphones that sit next to each other in
+  -- a recording join for free, so whole words and phrases play in one piece; any other word, including names the
+  -- corpus never had, is assembled sound by sound. Joins land mid-phoneme, where speech is steady, and are lined
+  -- up with the voice's pitch cycle before the crossfade.
+  NvK = 12            -- candidates kept per diphone
+  NvGather = 32       -- most candidates scored per diphone from the diphone list
+  NvWordsPerTick = 6  -- most words looked up per timer event
+  NvSearchesPerTick = 24  -- dictionary searches per timer event (an unknown word can need ~35 on its own)
+  NvStepsPerTick = 1  -- Viterbi steps per timer event (one step is up to ~40k instructions on a full library)
+  NvRunsPerTick = 1   -- rendered stretches (each may need a pitch-aligned splice) per timer event
+  NvRec = "<I4I2I2BBI2BBBbbbbbbbb"  -- units.bin record, 23 bytes (see build_phonevoice.py)
+  NvRecSize = 23
+  NvDefaults = {comma = 200, stop = 380, smooth = 7}
+  NvSettings = {comma = 0.2, stop = 0.38, smooth = 0.007}
+  Pron = {}           -- site pronunciations from the Pronunciations box: word -> "respelling" or "/phonemes/"
 
-  function NvMakeLib(folder, j)
-    local vid = {}
+  -- misaki phoneme symbols used by the ending rules (source stays ASCII)
+  PhI = utf8.char(0x26A)
+  PhNG = utf8.char(0x14B)
+  PhSchwa = utf8.char(0x259)
+  PhR = utf8.char(0x279)
+  PhSibilant = {s = true, z = true, [utf8.char(0x283)] = true, [utf8.char(0x292)] = true, [utf8.char(0x2A7)] = true,
+    [utf8.char(0x2A4)] = true}
+  PhVoiceless = {p = true, t = true, k = true, f = true, [utf8.char(0x3B8)] = true}
+  PhVoicelessEd = {p = true, k = true, f = true, s = true, [utf8.char(0x283)] = true, [utf8.char(0x2A7)] = true,
+    [utf8.char(0x3B8)] = true}
+
+  function NvMakeLib(folder, j, units, di, wo)
+    local pid, vid, stress, byFirst = {}, {}, {}, {}
+    for i, s in ipairs(j.phones) do
+      pid[s] = i - 1
+    end
     for i, w in ipairs(j.vocab or {}) do
       vid[w] = i
     end
-    return {kind = "units", path = folder .. "/voice.wav", rate = math.tointeger(tonumber(j.rate)), words = j.words,
-      u = j.u, vid = vid, pw = j.pw or {}, wn = j.wn or {}, label = type(j.label) == "string" and j.label or folder}
-  end
-
-  -- tokens -> targets {w, p (0 none, 1 comma, 2 stop), ini, prv, nxt}; words the library lacks are replaced by
-  -- a base form or spelled with letter units "#a".. ; returns targets, spelled words
-  function NvTargets(lib, toks)
-    local t = {}
-    local spelled = {}
-    for _, tok in ipairs(toks) do
-      if tok[1] == "w" then
-        local w = tok[2]
-        if w:match("^#%a$") and lib.words[w:sub(2)] then
-          w = w:sub(2)  -- "a m" / "p m" letters were recorded as words in the corpus
-        end
-        if lib.words[w] then
-          t[#t + 1] = {w = w, p = 0}
-        else
-          local keys, isSpelled = LookupWord(lib.words, w)
-          if isSpelled and not w:match("^#") then
-            spelled[#spelled + 1] = w
-          end
-          for _, k in ipairs(keys) do
-            t[#t + 1] = {w = k, p = 0, letter = isSpelled}
-          end
-        end
-      elseif #t > 0 then
-        t[#t].p = tok[2] == "stop" and 2 or math.max(t[#t].p, 1)
+    for i, s in ipairs(j.stress or {}) do
+      stress[s] = 3 - i  -- listed primary first
+    end
+    for k, v in pairs(j.di) do
+      local a = tonumber(k:match("^(%d+)"))
+      if a then
+        byFirst[a] = byFirst[a] or {}
+        table.insert(byFirst[a], v)
       end
     end
-    if #t > 0 and t[#t].p == 0 then
-      t[#t].p = 2  -- a message ends like a sentence
-    end
-    for i, x in ipairs(t) do
-      x.ini = (i == 1 or t[i - 1].p > 0) and 1 or 0
-      x.prv = (i > 1 and t[i - 1].p == 0) and t[i - 1].w or nil
-      x.nxt = (i < #t and x.p == 0) and t[i + 1].w or nil
-    end
-    return t, spelled
+    return {kind = "phones", path = folder .. "/voice.wav", dictPath = folder .. "/dict.txt",
+      rate = math.tointeger(tonumber(j.rate)), units = units, n = #units // NvRecSize, di = di, diIx = j.di, wo = wo,
+      woIx = j.wo or {}, pid = pid, vid = vid, stress = stress, byFirst = byFirst,
+      label = type(j.label) == "string" and j.label or folder}
   end
 
-  function NvTargetCost(lib, u, x)
-    local U = lib.u
+  function IdAt(s, k)  -- k-th (0-based) uint32 of a .bin string
+    return (string.unpack("<I4", s, 4 * k + 1))
+  end
+
+  -- unit record (decoded once per build)
+  function NvU(job, u)
+    local r = job.rc[u]
+    if r then
+      return r
+    end
+    local lib = job.lib
+    if u < 1 or u > lib.n then
+      return nil
+    end
+    local s, len, mid, ph, fl, wid, wpos, f0, db, c1, c2, c3, c4, c5, c6, c7, c8 =
+      string.unpack(NvRec, lib.units, (u - 1) * NvRecSize + 1)
+    r = {c1, c2, c3, c4, c5, c6, c7, c8, s = s, len = len, mid = mid, ph = ph, st = fl & 3, p = (fl >> 2) & 3,
+      last = fl & 16 ~= 0, wid = wid, wpos = wpos, f0 = f0, db = db}
+    job.rc[u] = r
+    return r
+  end
+
+  --*** Pronunciation: dict.txt ("word<TAB>phonemes", sorted by bytes) binary-searched on disk ***
+  function ByteLess(a, b)
+    local n = math.min(#a, #b)
+    for i = 1, n do
+      local x, y = a:byte(i), b:byte(i)
+      if x ~= y then
+        return x < y
+      end
+    end
+    return #a < #b
+  end
+
+  function DictOpen(path)
+    local fh = io.open(path, "rb")
+    if not fh then
+      return nil
+    end
+    return {fh = fh, size = fh:seek("end"), memo = {}, n = 0}
+  end
+
+  function DictClose(d)
+    if d and d.fh then
+      pcall(function() d.fh:close() end)
+      d.fh = nil
+    end
+  end
+
+  function DictFind(d, word)
+    if not d or not d.fh then
+      return nil
+    end
+    local m = d.memo[word]
+    if m ~= nil then
+      return m or nil
+    end
+    local fh = d.fh
+    d.n = d.n + 1
+    local lo, hi = 0, d.size  -- the line we want starts in [lo, hi); lo is always a line start
+    for _ = 1, 48 do
+      if hi - lo <= 1024 then
+        break
+      end
+      local mid = (lo + hi) // 2
+      local chunk = FsReadRange(fh, mid, 256) or ""
+      local nl = chunk:find("\n", 1, true)
+      if not nl then
+        hi = mid
+      else
+        local ls = mid + nl
+        local line = chunk:sub(nl + 1):match("^([^\n]*)\n") or ((FsReadRange(fh, ls, 1024) or ""):match("^([^\n]*)"))
+        local key = line:match("^([^\t]*)")
+        if key == word then
+          d.memo[word] = line:match("\t(.*)$") or false
+          return d.memo[word] or nil
+        end
+        if ByteLess(key, word) then
+          lo = ls + #line + 1
+        else
+          hi = ls
+        end
+      end
+    end
+    local block = FsReadRange(fh, lo, hi - lo + 256) or ""
+    local found = false
+    for line in block:gmatch("([^\n]*)\n") do
+      local key, ps = line:match("^([^\t]*)\t(.*)$")
+      if key == word then
+        found = ps
+        break
+      elseif key and ByteLess(word, key) then
+        break
+      end
+    end
+    d.memo[word] = found
+    return found or nil
+  end
+
+  function LastPhone(ps)
+    local last = ""
+    for _, cp in utf8.codes(ps) do
+      local c = utf8.char(cp)
+      if c ~= " " then
+        last = c
+      end
+    end
+    return last
+  end
+
+  -- word endings for words the dictionary lacks: {spelling, base suffix to try, phonemes to add (or function)}
+  NvEndings = {
+    {"'s", "", function(p) local l = LastPhone(p) return PhSibilant[l] and (PhI .. "z") or (PhVoiceless[l] and "s" or "z") end},
+    {"ies", "y", "z"},
+    {"es", "", PhI .. "z"},
+    {"s", "", function(p) local l = LastPhone(p) return PhSibilant[l] and (PhI .. "z") or (PhVoiceless[l] and "s" or "z") end},
+    {"ied", "y", "d"},
+    {"ed", "", function(p) local l = LastPhone(p) return (l == "t" or l == "d") and (PhI .. "d") or (PhVoicelessEd[l] and "t" or "d") end},
+    {"ed", "e", "d"},
+    {"ing", "", PhI .. PhNG},
+    {"ing", "e", PhI .. PhNG},
+    {"ers", "", PhSchwa .. PhR .. "z"},
+    {"er", "", PhSchwa .. PhR},
+    {"ly", "", "li"},
+    {"ness", "", "n" .. PhSchwa .. "s"},
+    {"ment", "", "m" .. PhSchwa .. "nt"},
+    {"ful", "", "f" .. PhSchwa .. "l"},
+  }
+
+  -- word -> phoneme string, how ("override" | "dict" | "parts"), or nil when nothing fits
+  function NvPronStr(d, w, depth)
+    local o = depth == 0 and Pron[w] or nil
+    if o then
+      if o:match("^/.+/$") then
+        return o:sub(2, -2), "override"
+      end
+      local parts = {}
+      for x in o:lower():gmatch("[%a']+") do
+        local p = NvPronStr(d, x, 1)
+        if not p then
+          return nil
+        end
+        parts[#parts + 1] = p
+      end
+      if #parts > 0 then
+        return table.concat(parts, " "), "override"
+      end
+    end
+    local p = DictFind(d, w)
+    if p then
+      return p, "dict"
+    end
+    local w2 = w:gsub("'", "")
+    if w2 ~= w then
+      p = DictFind(d, w2)
+      if p then
+        return p, "dict"
+      end
+    end
+    if depth > 1 then
+      return nil
+    end
+    for _, e in ipairs(NvEndings) do
+      local base = w:sub(1, #w - #e[1])
+      if #w > #e[1] + 1 and w:sub(-#e[1]) == e[1] then
+        local tries = {base .. e[2]}
+        if e[2] == "" and #base >= 3 and base:sub(-1) == base:sub(-2, -2) then
+          tries[2] = base:sub(1, -2)  -- running -> run
+        end
+        for _, b in ipairs(tries) do
+          local bp = DictFind(d, b)
+          if bp then
+            return bp .. (type(e[3]) == "function" and e[3](bp) or e[3]), "parts"
+          end
+        end
+      end
+    end
+    if depth == 0 and #w >= 6 then  -- compounds: lockdown = lock + down
+      for k = #w - 3, 3, -1 do
+        local a = DictFind(d, w:sub(1, k))
+        if a then
+          local b = NvPronStr(d, w:sub(k + 1), 2)
+          if b then
+            return a .. " " .. b, "parts"
+          end
+        end
+      end
+    end
+    return nil
+  end
+
+  -- phoneme string -> {{ph = id, st = stress}}; symbols the voice never spoke are skipped
+  function NvParsePhones(lib, ps)
+    local out = {}
+    local st = 0
+    local ok = pcall(function()
+      for _, cp in utf8.codes(ps) do
+        local c = utf8.char(cp)
+        if lib.stress[c] then
+          st = lib.stress[c]
+        elseif c ~= " " then
+          local id = lib.pid[c]
+          if id and id > 0 then
+            out[#out + 1] = {ph = id, st = st}
+          end
+          st = 0
+        end
+      end
+    end)
+    return ok and out or {}
+  end
+
+  -- one token into the target phone list job.t; returns false when the word could not be said at all
+  function NvAddToken(job, tok)
+    local lib, d, T = job.lib, job.dict, job.t
+    if tok[1] ~= "w" then
+      local p = tok[2] == "stop" and 2 or 1
+      if T[#T].ph == 0 then
+        T[#T].p = math.max(T[#T].p, p)
+      else
+        T[#T + 1] = {ph = 0, st = 0, p = p, wid = 0, wpos = 0}
+      end
+      return
+    end
+    local w = tok[2]
+    if w:match("^#%a$") and lib.vid[w:sub(2)] then
+      w = w:sub(2)  -- "a m" / "p m" were spoken as words in the corpus
+    end
+    local ps, how = NvPronStr(d, w, 0)
+    local ph = ps and NvParsePhones(lib, ps) or {}
+    local wid = (how == "dict" and lib.vid[w]) or 0
+    if #ph == 0 then
+      for ch in w:gsub("[^%a]", ""):sub(1, 16):gmatch("%a") do
+        local lp = DictFind(d, "#" .. ch:lower())
+        for _, x in ipairs(lp and NvParsePhones(lib, lp) or {}) do
+          ph[#ph + 1] = x
+        end
+      end
+      if not w:match("^#") then
+        job.spelled[#job.spelled + 1] = w
+      end
+      wid = 0
+    elseif how == "parts" then
+      job.guessed[#job.guessed + 1] = w
+    end
+    for k, x in ipairs(ph) do
+      T[#T + 1] = {ph = x.ph, st = x.st, p = 0, wid = wid, wpos = k - 1}
+    end
+  end
+
+  -- does unit u start diphone a-b inside one recording?
+  function NvDiMatch(job, u, a, b)
+    local r = NvU(job, u)
+    if not r or r.ph ~= a or r.last then
+      return false
+    end
+    if b == nil then
+      return true
+    end
+    local r2 = NvU(job, u + 1)
+    return r2 ~= nil and r2.ph == b
+  end
+
+  function NvTargetCost(job, i, u)
+    local T = job.t
     local c = 0
-    local up = U.p[u]
-    if up ~= x.p then
-      c = c + ((up == 2 or x.p == 2) and 3 or 1.5)
+    for o = 0, job.half[i] and 0 or 1 do
+      local t, r = T[i + o], NvU(job, u + o)
+      if t.ph == 0 then
+        if r.p ~= t.p then
+          c = c + 1
+        end
+      else
+        if r.st ~= t.st then
+          c = c + 0.7
+        end
+        if t.wid == 0 or r.wid ~= t.wid or r.wpos ~= t.wpos then
+          c = c + 1
+        end
+      end
     end
-    if U.ini[u] ~= x.ini then
-      c = c + 1
+    if i > 1 then
+      local r = NvU(job, u - 1)
+      if not r or r.last or r.ph ~= T[i - 1].ph then
+        c = c + 0.4
+      end
     end
-    if x.prv and U.prv[u] ~= lib.vid[x.prv] then
-      c = c + 1
-    end
-    if x.nxt and U.nxt[u] ~= lib.vid[x.nxt] then
-      c = c + 1
-    end
-    if U.fb[u] == 1 and not x.letter then
-      c = c + 2.5
+    if i + 2 <= #T and not job.half[i] then
+      local r2 = NvU(job, u + 2)
+      if not r2 or NvU(job, u + 1).last or r2.ph ~= T[i + 2].ph then
+        c = c + 0.4
+      end
+      -- a phrase-final sound should come from a phrase-final recording (longer, falling pitch)
+      if T[i + 1].ph ~= 0 and (T[i + 2].ph == 0) ~= (r2 ~= nil and r2.ph == 0) then
+        c = c + 1.2
+      end
     end
     return c
   end
 
-  -- candidates for one target: units sharing the previous word, units sharing the next word, then an even spread
-  function NvCandidates(lib, x)
-    local seen = {}
-    local pool = {}
-    local function Add(list, limit)
-      if not list then
+  function NvCandidates(job, i)
+    local lib, T = job.lib, job.t
+    local a, b = T[i].ph, T[i + 1].ph
+    local seen, pool = {}, {}
+    local function Add(u, bb)
+      if u >= 1 and not seen[u] and NvDiMatch(job, u, a, bb) then
+        seen[u] = true
+        pool[#pool + 1] = u
+      end
+    end
+    local function Spread(bin, ix, limit, shift)
+      if not ix then
         return
       end
-      local step = math.max(1, #list // limit)
-      for k = 1, #list, step do
-        local u = list[k]
-        if not seen[u] and #pool < NvGather then
-          seen[u] = true
-          pool[#pool + 1] = u
+      local step = math.max(1, ix[2] // limit)
+      for k = 0, ix[2] - 1, step do
+        Add(IdAt(bin, ix[1] + k) + shift, b)
+      end
+    end
+    local prev = job.cols[i - 1]
+    if prev and not job.half[i - 1] then
+      for _, pc in ipairs(prev) do
+        Add(pc.u + 1, b)  -- keeps every natural stretch alive
+      end
+    end
+    if T[i].wid > 0 then
+      Spread(lib.wo, lib.woIx[T[i].wid], 8, T[i].wpos)  -- the same word, recorded
+    end
+    if T[i + 1].wid > 0 and T[i + 1].wpos == 0 then
+      Spread(lib.wo, lib.woIx[T[i + 1].wid], 8, -1)  -- the sound just before that word
+    end
+    Spread(lib.di, lib.diIx[a .. " " .. b], NvGather, 0)
+    job.half[i] = false
+    if #pool == 0 then  -- this pair of sounds was never recorded: use the first sound on its own
+      job.half[i] = true
+      for _, ix in ipairs(lib.byFirst[a] or {}) do
+        Add(IdAt(lib.di, ix[1]), nil)
+        if #pool >= NvGather then
+          break
         end
       end
     end
-    if x.prv then
-      Add(lib.pw[x.prv .. " " .. x.w], 16)
-    end
-    if x.nxt then
-      Add(lib.wn[x.w .. " " .. x.nxt], 16)
-    end
-    Add(lib.words[x.w], NvGather)
     local scored = {}
     for _, u in ipairs(pool) do
-      scored[#scored + 1] = {u, NvTargetCost(lib, u, x)}
+      scored[#scored + 1] = {u, NvTargetCost(job, i, u)}
     end
-    table.sort(scored, function(a, b) return a[2] < b[2] end)
+    table.sort(scored, function(x, y) return x[2] < y[2] end)
     local out = {}
     for k = 1, math.min(NvK, #scored) do
       out[k] = scored[k]
@@ -750,48 +1047,46 @@ if Controls then
     return out
   end
 
-  function NvJoinCost(lib, a, b, pauseBetween)
-    local U = lib.u
-    if b == a + 1 and U.sid[a] == U.sid[b] then
+  -- a = unit of diphone i-1, b = unit of diphone i; they meet in the middle of sound i
+  function NvJoinCost(job, a, b, halfPrev)
+    if not halfPrev and b == a + 1 then
       return 0
     end
-    local c = pauseBetween and 0.3 or 2
-    local f1 = U.f0e[a]
-    local f2 = U.f0s[b]
-    if f1 > 0 and f2 > 0 then
-      c = c + math.abs(math.log(f1 / f2, 2)) * 3  -- 0.25 per semitone
-    elseif not pauseBetween then
-      c = c + 0.4
+    local pa = halfPrev and NvU(job, a) or NvU(job, a + 1)
+    local pb = NvU(job, b)
+    if pb.ph == 0 then
+      return 0.1
     end
-    if not pauseBetween then
-      c = c + math.abs(U.ee[a] - U.es[b]) * 0.05
+    local d = 0
+    for k = 1, 8 do
+      d = d + math.abs(pa[k] - pb[k])
+    end
+    local c = 0.6 + 0.02 * d + 0.04 * math.abs(pa.db - pb.db)
+    if pa.f0 > 0 and pb.f0 > 0 then
+      c = c + 0.25 * math.abs(pa.f0 - pb.f0)  -- per semitone
+    elseif (pa.f0 > 0) ~= (pb.f0 > 0) then
+      c = c + 0.5
     end
     return c
   end
 
   -- one Viterbi step: column i from column i-1
-  function NvStep(lib, job, i)
-    local x = job.t[i]
-    local cands = NvCandidates(lib, x)
-    local col = {}
+  function NvStep(job, i)
+    local cands = NvCandidates(job, i)
     if #cands == 0 then
       return false
     end
-    if i == 1 then
-      for k, cu in ipairs(cands) do
+    local col = {}
+    local prev = job.cols[i - 1]
+    for k, cu in ipairs(cands) do
+      if not prev then
         col[k] = {u = cu[1], cost = cu[2], back = 0}
-      end
-    else
-      local prev = job.cols[i - 1]
-      local pause = job.t[i - 1].p > 0
-      for k, cu in ipairs(cands) do
-        local best = math.huge
-        local back = 1
+      else
+        local best, back = math.huge, 1
         for m, pc in ipairs(prev) do
-          local c = pc.cost + NvJoinCost(lib, pc.u, cu[1], pause)
-          if c < best then
-            best = c
-            back = m
+          local v = pc.cost + NvJoinCost(job, pc.u, cu[1], job.half[i - 1])
+          if v < best then
+            best, back = v, m
           end
         end
         col[k] = {u = cu[1], cost = best + cu[2], back = back}
@@ -802,7 +1097,7 @@ if Controls then
   end
 
   function NvBestPath(job)
-    local n = #job.t
+    local n = #job.cols
     local last = job.cols[n]
     local k = 1
     for m = 2, #last do
@@ -818,79 +1113,97 @@ if Controls then
     return path
   end
 
-  -- crossfade the last n samples of a with the first n of b (both 16-bit little-endian PCM strings)
-  function NvCrossfade(a, b, n)
-    n = math.min(n, #a // 2, #b // 2)
-    if n < 2 then
-      return a .. b
+  -- splice clip onto the end of the last part: find where clip's start best lines up with the pitch cycle of the
+  -- last part's tail (normalised correlation), then crossfade over the window
+  function NvSplice(r, clip)
+    local parts = r.parts
+    local last = parts[#parts]
+    local W, L = r.win, r.maxlag
+    if W < 8 or #last < 2 * W or #clip < 2 * (W + L) then
+      return clip
     end
-    local fmt = "<" .. string.rep("i2", n)
-    local ta = {string.unpack(fmt, a, #a - 2 * n + 1)}
-    local tb = {string.unpack(fmt, b, 1)}
+    local tail = {string.unpack("<" .. string.rep("i2", W), last, #last - 2 * W + 1)}
+    local head = {string.unpack("<" .. string.rep("i2", W + L), clip, 1)}
+    local best, lag = -math.huge, 0
+    for l = 0, L - 1, 2 do
+      local dot, en = 0, 0
+      for k = 1, W, 4 do
+        local h = head[l + k]
+        dot = dot + tail[k] * h
+        en = en + h * h
+      end
+      local v = dot / math.sqrt(en + 1)
+      if v > best then
+        best, lag = v, l
+      end
+    end
     local mix = {}
-    for k = 1, n do
-      local g = k / (n + 1)
-      local v = math.floor(ta[k] * (1 - g) + tb[k] * g + 0.5)
+    for k = 1, W do
+      local g = k / (W + 1)
+      local v = math.floor(tail[k] * (1 - g) + head[lag + k] * g + 0.5)
       mix[k] = v > 32767 and 32767 or (v < -32768 and -32768 or v)
     end
-    return a:sub(1, #a - 2 * n) .. string.pack(fmt, table.unpack(mix)) .. b:sub(2 * n + 1)
+    parts[#parts] = last:sub(1, #last - 2 * W) .. string.pack("<" .. string.rep("i2", W), table.unpack(mix))
+    return clip:sub(2 * (lag + W) + 1)
   end
 
-  -- path -> wav, in pieces: contiguous units are read as one stretch (natural pauses included); other joins
-  -- crossfade, and a pause in the message that the recording did not have becomes silence.
-  -- NvRenderStep does at most `runs` stretches per call so long, join-heavy messages never make one big event.
-  NvRunsPerTick = 6
-
-  function NvRenderBegin(lib, job, path, rate)
+  -- path -> wav, one stretch of contiguous diphones at a time. A pause in the message becomes silence of the set
+  -- length (stretches break at pauses, so the Pause controls always apply).
+  function NvRenderBegin(job, path, rate)
+    local lib = job.lib
     local fh, err = io.open(lib.path, "rb")
     if not fh then
       return nil, "Cannot open " .. lib.path .. ": " .. tostring(err)
     end
-    return {lib = lib, job = job, path = path, fh = fh, i = 1, parts = {Silence(0.12, lib.rate)},
-      scale = 100 / math.max(50, math.min(200, rate)), xf = math.floor(NvXfade * lib.rate)}
+    return {job = job, path = path, fh = fh, i = 1, parts = {Silence(0.12, lib.rate)}, audio = false,
+      scale = 100 / math.max(50, math.min(200, rate)), win = math.floor(NvSettings.smooth * lib.rate),
+      maxlag = math.floor(0.006 * lib.rate)}
   end
 
-  -- returns true when finished (r.wav set) , nil + error on failure, false when more steps are needed
+  -- true when finished (r.wav set), nil + error on failure, false when more steps are needed
   function NvRenderStep(r, runs)
-    local U = r.lib.u
-    local t = r.job.t
-    local path = r.path
+    local job, path = r.job, r.path
+    local T = job.t
     local n = #path
-    local sr = r.lib.rate
+    local sr = job.lib.rate
     local done = 0
     while r.i <= n and done < runs do
       local i = r.i
-      local j = i
-      -- extend the stretch while the corpus has the next unit right after this one and the pause (if any)
-      -- in the recording is the pause the message wants
-      while j < n and path[j + 1] == path[j] + 1 and U.sid[path[j + 1]] == U.sid[path[j]]
-        and (t[j].p == 0 or U.p[path[j]] == t[j].p) do
-        j = j + 1
+      local k = i
+      while k < n and not job.half[k] and path[k + 1] == path[k] + 1 and T[k + 1].ph ~= 0 do
+        k = k + 1
       end
-      local s = U.s[path[i]]
-      local e = U.s[path[j]] + U.n[path[j]]
-      local ok, clip = pcall(FsReadRange, r.fh, s, e - s)
-      if not ok or not clip or #clip ~= e - s then
-        r.fh:close()
-        return nil, "Read failed at byte " .. s
+      local ua = NvU(job, path[i])
+      local s = ua.s + ua.mid
+      if ua.ph == 0 then
+        s = math.max(s, ua.s + ua.len - math.floor(0.03 * sr))
       end
-      local parts = r.parts
-      if i > 1 and t[i - 1].p == 0 then
-        local last = parts[#parts]
-        local nx = math.min(r.xf, #last // 2, #clip // 2)
-        if nx >= 2 then
-          -- crossfade only the touching edges, keep the rest untouched
-          local mixed = NvCrossfade(last:sub(#last - 2 * nx + 1), clip:sub(1, 2 * nx), nx)
-          parts[#parts] = last:sub(1, #last - 2 * nx) .. mixed
-          clip = clip:sub(2 * nx + 1)
+      local e
+      if job.half[k] then
+        local uk = NvU(job, path[k])
+        e = uk.s + uk.len
+      else
+        local ub = NvU(job, path[k] + 1)
+        e = ub.s + ub.mid
+        if ub.ph == 0 then
+          e = math.min(e, ub.s + math.floor(0.06 * sr))
         end
       end
-      parts[#parts + 1] = clip
-      local p = t[j].p
-      if p > 0 and j < n then
-        parts[#parts + 1] = Silence((p == 2 and 0.36 or 0.16) * r.scale, sr)
+      e = math.max(e, s + 2)
+      local ok, clip = pcall(FsReadRange, r.fh, 44 + 2 * s, 2 * (e - s))
+      if not ok or not clip or #clip ~= 2 * (e - s) then
+        r.fh:close()
+        return nil, "Read failed at sample " .. s
       end
-      r.i = j + 1
+      if T[i].ph == 0 and i > 1 then
+        r.parts[#r.parts + 1] = Silence((T[i].p == 2 and NvSettings.stop or NvSettings.comma) * r.scale, sr)
+        r.audio = false
+      elseif r.audio then
+        clip = NvSplice(r, clip)
+      end
+      r.parts[#r.parts + 1] = clip
+      r.audio = true
+      r.i = k + 1
       done = done + 1
     end
     if r.i <= n then
@@ -903,78 +1216,136 @@ if Controls then
     return true
   end
 
-  -- whole render in one go (tests and short messages)
-  function NvRender(lib, job, path, rate)
-    local r, err = NvRenderBegin(lib, job, path, rate)
-    if not r then
-      return nil, err
-    end
-    while true do
-      local ok, e = NvRenderStep(r, math.huge)
-      if ok == nil then
-        return nil, e
-      elseif ok then
-        return r.wav
-      end
-    end
-  end
-
-  -- start a chunked build; onDone(wav, spelled) or onDone(nil, error)
+  -- start a chunked build; onDone(wav, notes) or onDone(nil, error). notes = {spelled = {...}, guessed = {...}}
   function NvBuildAsync(lib, text, rate, id, onDone)
-    local t, spelled = NvTargets(lib, Tokenize(text))
-    if #t == 0 then
-      onDone(nil, "Nothing to say")
+    local toks = Tokenize(text)
+    local job = {lib = lib, t = {{ph = 0, st = 0, p = 2, wid = 0, wpos = 0}}, cols = {}, rc = {}, half = {},
+      spelled = {}, guessed = {}, tok = 1, i = 1, dict = DictOpen(lib.dictPath)}
+    if not job.dict then
+      onDone(nil, "Cannot open " .. lib.dictPath)
       return
     end
-    local job = {t = t, cols = {}, i = 1}
     local r
+    local function Cancelled()
+      if id == ReqId then
+        return false
+      end
+      DictClose(job.dict)
+      if r and r.fh then
+        pcall(function() r.fh:close() end)
+      end
+      return true
+    end
     local function RenderTick()
-      if id ~= ReqId then
-        if r and r.fh then
-          pcall(function() r.fh:close() end)
-        end
+      if Cancelled() then
         return
       end
       local ok, err = NvRenderStep(r, NvRunsPerTick)
       if ok == nil then
         onDone(nil, err)
       elseif ok then
-        onDone(r.wav, spelled)
+        onDone(r.wav, {spelled = job.spelled, guessed = job.guessed})
       else
         Timer.CallAfter(RenderTick, 0.001)
       end
     end
-    local function Tick()
-      if id ~= ReqId then
+    local function SearchTick()
+      if Cancelled() then
         return
       end
-      local stop = math.min(#t, job.i + NvStepsPerTick - 1)
+      local T = job.t
+      local stop = math.min(#T - 1, job.i + NvStepsPerTick - 1)
       for i = job.i, stop do
-        if not NvStep(lib, job, i) then
-          onDone(nil, "No recording for '" .. t[i].w .. "'")
+        if not NvStep(job, i) then
+          onDone(nil, "The voice has no recording of one of the sounds needed")
           return
         end
       end
       job.i = stop + 1
-      if job.i <= #t then
-        Timer.CallAfter(Tick, 0.001)
+      if job.i <= #T - 1 then
+        Timer.CallAfter(SearchTick, 0.001)
         return
       end
       local err
-      r, err = NvRenderBegin(lib, job, NvBestPath(job), rate)
+      r, err = NvRenderBegin(job, NvBestPath(job), rate)
       if not r then
         onDone(nil, err)
         return
       end
       Timer.CallAfter(RenderTick, 0.001)
     end
-    Tick()
+    local function WordTick()
+      if Cancelled() then
+        return
+      end
+      local n0 = job.dict.n
+      local stop = math.min(#toks, job.tok + NvWordsPerTick - 1)
+      while job.tok <= stop and job.dict.n - n0 < NvSearchesPerTick do
+        NvAddToken(job, toks[job.tok])
+        job.tok = job.tok + 1
+      end
+      if job.tok <= #toks then
+        Timer.CallAfter(WordTick, 0.001)
+        return
+      end
+      DictClose(job.dict)
+      local T = job.t
+      if T[#T].ph == 0 then
+        T[#T].p = 2
+      else
+        T[#T + 1] = {ph = 0, st = 0, p = 2, wid = 0, wpos = 0}
+      end
+      if #T < 3 then
+        onDone(nil, "Nothing to say")
+        return
+      end
+      Timer.CallAfter(SearchTick, 0.001)
+    end
+    WordTick()
+  end
+
+  --*** Settings from the Setup page ***
+  function ReadSettings()
+    local function Ms(name, def)
+      return Has(name) and Controls[name].Value or def
+    end
+    NvSettings.comma = Ms("CommaPause", NvDefaults.comma) / 1000
+    NvSettings.stop = Ms("SentencePause", NvDefaults.stop) / 1000
+    NvSettings.smooth = Ms("Smoothing", NvDefaults.smooth) / 1000
+    Pron = {}
+    local text = Has("Pronunciations") and Controls.Pronunciations.String or ""
+    for line in (text .. "\n"):gmatch("([^\r\n;]*)[\r\n;]") do
+      local w, say = line:match("^%s*([%a'%-]+)%s*=%s*(.-)%s*$")
+      if w and say ~= "" then
+        Pron[w:lower()] = say
+      end
+    end
+  end
+
+  -- part of the cache key: "" while everything is at its default, so old cached files stay valid
+  function SettingsTag()
+    local t = {}
+    for _, k in ipairs({"comma", "stop", "smooth"}) do
+      local v = math.floor(NvSettings[k] * 1000 + 0.5)
+      if v ~= NvDefaults[k] then
+        t[#t + 1] = k .. v
+      end
+    end
+    local words = {}
+    for w in pairs(Pron) do
+      words[#words + 1] = w
+    end
+    table.sort(words)
+    for _, w in ipairs(words) do
+      t[#t + 1] = w .. "=" .. Pron[w]
+    end
+    return #t == 0 and "" or ("|" .. table.concat(t, ","))
   end
 
   function AnnounceNatural(file, text, voiceId, rate)
-    local lib = UnitLibs[voiceId]
+    local lib = PhoneLibs[voiceId]
     if not lib then
-      SetStatus(3, "No voice library on the Core: upload voice.wav + index.json to " .. WordLibDir ..
+      SetStatus(3, "No voice library on the Core: upload the library files to " .. WordLibDir ..
         "/<name>/, then Rescan Libraries")
       return
     end
@@ -982,13 +1353,13 @@ if Controls then
     local id = ReqId
     SetBusy(true)
     SetStatus(5, "Building speech...")
-    NvBuildAsync(lib, text, rate, id, function(wav, spelled)
+    NvBuildAsync(lib, text, rate, id, function(wav, notes)
       if id ~= ReqId then
         return
       end
       SetBusy(false)
       if not wav then
-        SetStatus(2, spelled)
+        SetStatus(2, notes)
         return
       end
       local ok, werr = FsWrite(CacheDir .. "/" .. file, wav)
@@ -997,17 +1368,26 @@ if Controls then
         return
       end
       TouchCache(file)
-      if #spelled > 0 then
-        DoneNote = " - spelled out: " .. table.concat(spelled, ", ")
-        print("Not in voice library, spelled out: " .. table.concat(spelled, ", "))
+      local msg = {}
+      if #notes.guessed > 0 then
+        msg[#msg + 1] = "sounded out: " .. table.concat(notes.guessed, ", ")
+      end
+      if #notes.spelled > 0 then
+        msg[#msg + 1] = "spelled out: " .. table.concat(notes.spelled, ", ")
+        print("Not in the pronunciation dictionary, spelled out: " .. table.concat(notes.spelled, ", ") ..
+          " (add them on the Setup page under Pronunciations)")
+      end
+      DoneNote = #notes.spelled > 0 and (" - " .. table.concat(msg, "; ")) or ""
+      if #notes.guessed > 0 then
+        Dbg("Sounded out from parts: " .. table.concat(notes.guessed, ", "))
       end
       PlayFile(file, "(natural voice)")
     end)
   end
 
-  -- every folder in WordLibDir whose index.json is a Natural Voice ("units") library becomes a Voice
+  -- every folder in WordLibDir with a Natural Voice v2 ("phones") index.json becomes a Voice
   function LoadLibraries()
-    UnitLibs = {}
+    PhoneLibs = {}
     local list = {}
     local ok, entries = pcall(dir.get, WordLibDir)
     if ok and type(entries) == "table" then
@@ -1017,12 +1397,19 @@ if Controls then
         if name and not kind:lower():find("file") then
           local folder = WordLibDir .. "/" .. name
           local j = rapidjson.decode(FsRead(folder .. "/index.json") or "")
-          if type(j) == "table" and j.type == "units" and type(j.u) == "table" and tonumber(j.rate) then
-            UnitLibs[name] = NvMakeLib(folder, j)
-            table.insert(list, {UnitLibs[name].label, name})
-            Dbg("Natural voice " .. name .. ": " .. tostring(j.label) .. ", " .. #j.u.s .. " units")
+          if type(j) == "table" and j.type == "phones" and type(j.phones) == "table" and tonumber(j.rate) then
+            local units, di, wo = FsRead(folder .. "/units.bin"), FsRead(folder .. "/di.bin"), FsRead(folder .. "/wo.bin")
+            if units and di and wo then
+              PhoneLibs[name] = NvMakeLib(folder, j, units, di, wo)
+              table.insert(list, {PhoneLibs[name].label, name})
+              Dbg("Natural voice " .. name .. ": " .. tostring(j.label) .. ", " .. PhoneLibs[name].n .. " sounds")
+            else
+              print("Skipped " .. folder .. ": units.bin, di.bin or wo.bin missing (upload every library file)")
+            end
+          elseif type(j) == "table" and j.type == "units" then
+            print("Skipped " .. folder .. ": an older word-based library; 0.6 needs a v2 library (build_phonevoice.py)")
           else
-            print("Skipped " .. folder .. ": not a Natural Voice library (index.json missing, unreadable or old type)")
+            print("Skipped " .. folder .. ": not a Natural Voice library (index.json missing or unreadable)")
           end
         end
       end
@@ -1031,7 +1418,7 @@ if Controls then
     VoiceList = list
     SetVoiceChoices()
     if #list == 0 then
-      SetStatus(3, "No voice library on the Core: upload voice.wav + index.json to " .. WordLibDir .. "/<name>/")
+      SetStatus(3, "No voice library on the Core: upload the library files to " .. WordLibDir .. "/<name>/")
     else
       SetStatus(0, "Ready, " .. #list .. " voice" .. (#list == 1 and "" or "s"))
     end
@@ -1071,7 +1458,8 @@ if Controls then
     end
     local voiceId = CurrentVoiceId()
     local rate = math.floor(Controls.Rate.Value + 0.5)
-    local file = CacheFile(voiceId, rate, text)
+    ReadSettings()
+    local file = CacheFile(voiceId .. SettingsTag(), rate, text)
     DoneNote = ""
     if FsExists(CacheDir .. "/" .. file) then
       ReqId = ReqId + 1

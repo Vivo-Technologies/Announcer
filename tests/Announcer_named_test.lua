@@ -11,6 +11,9 @@ PA = Mock.DefineComponent("PA Player", {"root", "directory", "filename", "play",
 Played = 0
 PA.play.EventHandler = function() Played = Played + 1; PA.playing.Boolean = true end
 Controls.Rate.Value = 100
+Controls.CommaPause.Value = 200  -- Designer DefaultValues (the mock starts at 0)
+Controls.SentencePause.Value = 380
+Controls.Smoothing.Value = 7
 Mock.LoadScript("../Announcer.qplug")
 
 local props = {["Audio Player"] = {Value = "Named Component"}}

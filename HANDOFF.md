@@ -4,7 +4,7 @@ Read this first. It is the state of the project as of 2026-12-01, written by the
 
 ## What this is
 
-**Vivo~Announcer** is a Q-SYS plugin (`Announcer.qplug`, currently **0.5.0.0**). Someone types a message on a touch panel, presses **Announce**, and the Core speaks it through an Audio Player.
+**Vivo~Announcer** is a Q-SYS plugin (`Announcer.qplug`, currently **0.6.0.0**). Someone types a message on a touch panel, presses **Announce**, and the Core speaks it through an Audio Player.
 
 Hard requirements from Pierce (the user):
 - It must run **on the Q-SYS Core itself**, with **no internet** and **no server or PC at the client site**.
@@ -144,3 +144,12 @@ Constraints that still apply:
 - Put Pierce's real announcements (or ones typical for each client type) into the corpus with `--extra`. That gives the largest gain.
 - Raise the share of the budget spent on corpus sentences rather than fallback words.
 - Smarter joins: cut at pitch-period-aligned points or zero crossings instead of quiet frames.
+
+## 0.6.0.0 (2026-12-01, Mac): Natural Voice v2 = phone-level unit selection
+
+- Engine rewritten: units are diphones cut from Kokoro's own per-phoneme durations; unknown words are built sound by sound from `dict.txt` (146k pronunciations from Kokoro's G2P, binary-searched on disk), ending rules and compound splits. Whole recorded words/phrases still play in one piece.
+- Splices are mid-phoneme and pitch-cycle aligned. Setup page: Comma pause, Sentence pause, Join smoothing, Pronunciations (`Ruiz = roo ease`).
+- Builder: `unitvoice/build_phonevoice.py` (old `build_unitvoice.py` removed; 0.5 libraries are skipped). Corpus 0.2 adds names, food, sports, holidays, transit and ~100 free-standing sentences. Library: 6 files, 1.46 GB, release `voice-kokoro_heart_v2-2026-12-01`.
+- Offline: all tests pass (62 + 10 + 96); full library 108/108; heaviest timer callback 47.7k instructions (NvStepsPerTick = 1).
+- Distance from Kokoro-live on 8 messages: 0.5 = 28.1, 0.6 = 15.1 (lower is better; some test messages now resemble corpus sentences). Messages with Xochitl/Nakamura/Hendersonville/Murfreesboro: 0.5 spelled 3 words each; 0.6 spelled only "xochitl".
+- NOT yet proven on a Core. Next ideas: ADPCM 4:1 storage, PSOLA pitch smoothing + speed control, learned letter-to-sound rules.
