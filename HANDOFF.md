@@ -77,7 +77,9 @@ The full library is built and published as a GitHub Release, not in the repo (`v
 
 ## Status
 
-**On the home Core (2026-12-01):** `voice.wav` and `index.json` were uploaded to `Audio/WordLib/kokoro_heart`, and the Core loaded the index ("54360 units"). The first try failed only because the design still had the old Voice Engine = Word Library property; 0.5.0.0 removes that property. Speech playback on the Core is not confirmed yet.
+**On the home Core (2026-12-01): 0.5.0.0 WORKS.** `voice.wav` and `index.json` are in `Audio/WordLib/kokoro_heart`. The Core loads the index ("54360 units"), builds the speech and plays it, at 24 kHz.
+- Pierce's verdict: "works a lot better but could use some serious refinement."
+- The first try failed only because the design still had the old Voice Engine = Word Library property. 0.5.0.0 removes that property.
 
 **Windows check of 0.5.0.0 against the real library:** three messages built (4-5 s each) with nothing spelled out, and the heaviest timer event was 47,880 instructions. Listen to `samples/full_1-3.wav`.
 
@@ -95,11 +97,7 @@ The full library is built and published as a GitHub Release, not in the repo (`v
 - `io.open` + `seek` reads of a 132 MB WAV in `media/Audio/WordLib/...` work.
 - The 22.05 kHz Word Library played fine.
 
-**Not yet proven on a Core:**
-- the Natural Voice engine (0.4.0.0)
-- 24 kHz playback
-- the size of `index.json` (several MB) decoded by `rapidjson` on the Core
-- Core memory use with about 60k units in Lua tables
+**Proven on the Core with 0.5.0.0:** the Natural Voice engine, 24 kHz playback, `rapidjson` decoding the 3.1 MB index, and memory with 54k units.
 
 ## Files
 
@@ -121,6 +119,25 @@ The full library is built and published as a GitHub Release, not in the repo (`v
 - Keep every event well under about 85k Lua instructions, and measure with a `debug.sethook` count.
 - Source is ASCII only.
 - Plugins install to both `%OneDriveCommercial%\QSC\Q-Sys Designer\Plugins\Announcer\` and `OneDrive - Vivo Technologies\Documents\QSC\Q-Sys Designer\Plugins\Announcer\` (Windows Designer; Documents is redirected into OneDrive, and Designer shows a stale copy there if it is missed).
+
+## NEXT JOB: refine the voice quality (from 2026-12-01)
+
+Pierce says it "works a lot better but could use some serious refinement". He hasn't said what sounds wrong yet. **Ask him first** which of these he hears, or have him send a message that sounds bad:
+- choppy joins or clicks between words
+- pitch jumps from one word to the next
+- wrong pauses or rhythm (too fast, too slow, or pauses in odd places)
+- words that sound clipped at the start or end
+- spelled-out words
+- the overall voice
+
+Compare the Core's output (`samples/full_1-3.wav`) with Kokoro reading live (`samples/kokoro_reference_*.wav`). To see what the Core makes for any message without a Core, use the NV_ROOT test in `tests/Announcer_natural_test.lua` (needs the qsys-kit), or port the selection logic to Python.
+
+Constraints that still apply:
+- On-Core only.
+- Library at most about 1.5 GB.
+- Every Lua event well under 85k instructions; today's heaviest is about 48k.
+- Builder changes mean a new library: publish it as a new `voice-*` release, never commit it to git.
+- Plugin (Lua) changes: bump BuildVersion. Pierce tests on his home Core from the Windows PC.
 
 ## Ideas if quality still isn't enough
 
