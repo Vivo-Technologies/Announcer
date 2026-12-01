@@ -8,17 +8,21 @@ so whole words and phrases play in one piece when the corpus has them; any other
 corpus never had, is assembled sound by sound, and every join lands mid-phoneme where speech is steady.
 
 Output (upload ALL of it to the Core: Audio/WordLib/<name>/):
-    voice.wav    16-bit mono PCM at 24 kHz, every recording back to back (44-byte header)
+    voice.vqa    the recordings, 24 kHz, compressed 3.5:1 (VQA1, 4-bit adaptive prediction, ~35 dB SNR; see
+                 vqa/vqa_enc.c), decoded to 16-bit by the plugin. --codec pcm writes voice.wav (16-bit PCM) instead
     units.bin    one 23-byte record per phoneme (see REC below)
     di.bin       unit ids (uint32) grouped by diphone; index.json "di" -> [first, count]
     wo.bin       first unit id (uint32) of every corpus occurrence of each word; index.json "wo" -> [first, count]
     dict.txt     "word<TAB>phonemes" sorted bytewise, binary-searched on the Core (never loaded whole)
     index.json   {"v":4, "type":"phones", "rate", "phones":[symbols], "vocab":[words], "di", "wo", ...}
 
-    python build_phonevoice.py --name kokoro_heart_v2 --label "Heart (US, female)" --sentences 6000 --out out
-                               [--extra my_sentences.txt] [--dict-words 150000] [--device mps --jobs 2]
+    python build_phonevoice.py --name kokoro_heart_v3 --label "Heart (US, female)" --out out
+                               [--sentences 8000] [--carrier-words 12000] [--extra my_sentences.txt]
+                               [--dict-words 150000]
+                               [--codec vqa|pcm] [--max-mb 1450] [--device mps --jobs 2]
 
-Needs: kokoro (Python 3.10-3.12), torch, numpy, wordfreq, soundfile.   Version 0.1.0.0  Vivo Technologies
+Needs: kokoro (Python 3.10-3.12), torch, numpy, wordfreq, soundfile, and a C compiler (cc) for the VQA encoder.
+Version 0.2.0.0  Vivo Technologies
 """
 import argparse
 import json
@@ -30,7 +34,7 @@ import time
 
 import numpy as np
 
-__version__ = "0.1.0.0"
+__version__ = "0.2.0.0"
 RATE = 24000
 HOP = 600            # samples per Kokoro duration frame
 STRESS = {"ˈ": 2, "ˌ": 1}   # primary / secondary stress marks
@@ -218,19 +222,25 @@ def main(argv=None):
     ap.add_argument("--name", required=True)
     ap.add_argument("--label", default=None)
     ap.add_argument("--voice", default="af_heart")
-    ap.add_argument("--sentences", type=int, default=6000)
+    ap.add_argument("--sentences", type=int, default=8000, help="announcement sentences from corpus.py templates")
+    ap.add_argument("--carrier-words", type=int, default=12000,
+                    help="common words each recorded in two carrier sentences (0 = none)")
     ap.add_argument("--extra", default=None, help="file of extra sentences (one per line) to always include")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--dict-words", type=int, default=150000, help="most common words given a pronunciation")
     ap.add_argument("--out", default="out")
     ap.add_argument("--jobs", type=int, default=2)
     ap.add_argument("--device", default="cpu", choices=["cpu", "mps", "cuda"])
-    ap.add_argument("--max-mb", type=float, default=1450, help="stop adding audio past this size")
+    ap.add_argument("--max-mb", type=float, default=1450, help="stop adding audio past this size (MB on the Core)")
+    ap.add_argument("--codec", default="vqa", choices=["vqa", "pcm"], help="vqa = compressed 3.5:1, pcm = 16-bit WAV")
     a = ap.parse_args(argv)
 
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    from corpus import build_corpus
+    from corpus import build_corpus, interleave, lexical_sentences
     sentences = build_corpus(a.sentences, seed=a.seed, extra_path=a.extra)
+    if a.carrier_words > 0:
+        known = set(w for x in sentences for w in re.findall(r"[a-z']+", x.lower()))
+        sentences = interleave(sentences, lexical_sentences(a.carrier_words, seed=a.seed, skip=known))
     folder = os.path.join(a.out, a.name)
     os.makedirs(folder, exist_ok=True)
     print("Natural Voice v2 %s: %d sentences, %d dictionary words, voice %s, %d processes on %s"
@@ -242,11 +252,24 @@ def main(argv=None):
     vid = {}
     prons = {}
     said = {}          # word -> {phonemes: times Kokoro said it that way}
-    recs = []          # [s, len, mid, ph, fl, wid, wpos, f0, db, spec]
-    wav = open(os.path.join(folder, "voice.wav"), "wb")
-    wav.write(wav_header(0))
+    import array
+    recs = bytearray()                 # packed REC records (units.bin)
+    r_ph, r_fl, r_wid, r_wpos = (array.array("H") for _ in range(4))  # what the indexes below need
+    if a.codec == "vqa":
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "vqa"))
+        import subprocess
+        from vqa import encoder_path
+        audio_file = "voice.vqa"
+        vqa_out = open(os.path.join(folder, audio_file), "wb")
+        enc = subprocess.Popen([encoder_path(), str(RATE)], stdin=subprocess.PIPE, stdout=vqa_out)
+        sink = enc.stdin                  # PCM streams into the encoder while Kokoro speaks
+        max_samples = a.max_mb * 1e6 / 288 * 510
+    else:
+        audio_file = "voice.wav"
+        sink = open(os.path.join(folder, audio_file), "wb")
+        sink.write(wav_header(0))
+        max_samples = a.max_mb * 1e6 / 2
     pos = 0            # samples written
-    max_samples = a.max_mb * 1e6 / 2
     t0 = time.time()
     failed = 0
 
@@ -280,14 +303,18 @@ def main(argv=None):
                     seg = audio[s:s + ln]
                     db = int(np.clip(round(20 * np.log10(np.sqrt(np.mean(seg ** 2)) + 1e-6)) + 100, 0, 255)) \
                         if ln > 0 else 0
-                    recs.append([pos + s, ln, mid, pid[p["ph"]], fl, vid.get(w, 0), min(p["wpos"], 255),
-                                 f0_byte(audio, c), db, spec_at(audio, c)])
-                wav.write(to_pcm(audio))
+                    recs += REC.pack(pos + s, ln, mid, pid[p["ph"]], fl, vid.get(w, 0), min(p["wpos"], 255),
+                                     f0_byte(audio, c), db, *spec_at(audio, c))
+                    r_ph.append(pid[p["ph"]])
+                    r_fl.append(fl)
+                    r_wid.append(vid.get(w, 0))
+                    r_wpos.append(min(p["wpos"], 255))
+                sink.write(to_pcm(audio))
                 pos += len(audio)
             if n % 100 == 0:
                 el = time.time() - t0
-                print("  sentences %d / %d, %.0f MB, %d phones, %.0f s, ~%.0f s left"
-                      % (n, len(sentences), pos * 2 / 1e6, len(recs), el, el / n * (len(sentences) - n)), flush=True)
+                print("  sentences %d / %d, %.1f h of speech (%.0f%% of the size cap), %d phones, %.0f s"
+                      % (n, len(sentences), pos / RATE / 3600, 100 * pos / max_samples, len(r_ph), el), flush=True)
 
         # pronunciation dictionary: corpus words as Kokoro said them most often, then the most common words,
         # then letter names for spelling
@@ -308,19 +335,24 @@ def main(argv=None):
             if letters.get(nm):
                 prons["#" + ch] = letters[nm]
 
-    wav.seek(0)
-    wav.write(wav_header(pos * 2))
-    wav.close()
+    if a.codec == "vqa":
+        sink.close()
+        if enc.wait() != 0:
+            raise RuntimeError("vqa_enc failed")
+        vqa_out.close()
+    else:
+        sink.seek(0)
+        sink.write(wav_header(pos * 2))
+        sink.close()
 
-    # units.bin
     with open(os.path.join(folder, "units.bin"), "wb") as f:
-        for r in recs:
-            f.write(REC.pack(*r[:9], *r[9]))
+        f.write(recs)
+    n_units = len(r_ph)
     # diphones: unit j whose next phone j+1 is in the same recording
     di = {}
-    for j in range(len(recs) - 1):
-        if not recs[j][4] & 16:
-            di.setdefault("%d %d" % (recs[j][3], recs[j + 1][3]), []).append(j + 1)  # 1-based ids
+    for j in range(n_units - 1):
+        if not r_fl[j] & 16:
+            di.setdefault("%d %d" % (r_ph[j], r_ph[j + 1]), []).append(j + 1)  # 1-based ids
     di_ix = {}
     with open(os.path.join(folder, "di.bin"), "wb") as f:
         n = 0
@@ -331,9 +363,9 @@ def main(argv=None):
             n += len(ids)
     # word occurrences: first unit of every word token (wpos 0)
     wo = {}
-    for j, r in enumerate(recs):
-        if r[5] and r[6] == 0:
-            wo.setdefault(r[5], []).append(j + 1)
+    for j in range(n_units):
+        if r_wid[j] and r_wpos[j] == 0:
+            wo.setdefault(r_wid[j], []).append(j + 1)
     wo_ix = []
     with open(os.path.join(folder, "wo.bin"), "wb") as f:
         n = 0
@@ -349,13 +381,14 @@ def main(argv=None):
 
     meta = {"v": 4, "type": "phones", "rate": RATE, "bits": 16, "channels": 1, "label": a.label or a.voice,
             "voice": "kokoro " + a.voice, "built": time.strftime("%Y-%m-%d"), "generator": "phonevoice " + __version__,
-            "rec": REC.size, "units": len(recs), "phones": phones, "vocab": vocab, "di": di_ix, "wo": wo_ix,
+            "audio": {"codec": "vqa1" if a.codec == "vqa" else "pcm16", "file": audio_file, "samples": pos},
+            "rec": REC.size, "units": n_units, "phones": phones, "vocab": vocab, "di": di_ix, "wo": wo_ix,
             "stress": list(STRESS)}
     with open(os.path.join(folder, "index.json"), "w", encoding="utf-8") as jf:
         json.dump(meta, jf, separators=(",", ":"), ensure_ascii=True)
     sz = {f: os.path.getsize(os.path.join(folder, f)) / 1e6 for f in os.listdir(folder)}
-    print("Done: %d phones (%d diphone types, %d words, %d pronunciations), %d failed, %s, %.0f s -> %s"
-          % (len(recs), len(di), len(vocab), len(prons), failed,
+    print("Done: %.1f h of speech, %d phones (%d diphone types, %d words, %d pronunciations), %d failed, %s, %.0f s -> %s"
+          % (pos / RATE / 3600, n_units, len(di), len(vocab), len(prons), failed,
              ", ".join("%s %.1f MB" % kv for kv in sorted(sz.items())), time.time() - t0, folder), flush=True)
 
 

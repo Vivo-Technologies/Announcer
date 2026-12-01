@@ -1,13 +1,13 @@
 #!/bin/bash
-# Vivo Announcer - build the Natural Voice v2 library on a Mac (Apple Silicon)   0.2.0.0
+# Vivo Announcer - build the Natural Voice v2 library on a Mac (Apple Silicon)   0.3.0.0
 #
 #   cd <this folder>; bash run_mac.sh            # set up, speed test, then the full build in the background
 #   bash run_mac.sh --sentences 300 --dict-words 5000   # any build_phonevoice.py options pass through
 #
 # Needs Python 3.12 (Kokoro does not support 3.13+ yet):
 #   brew install python@3.12      or the macOS installer from https://www.python.org/downloads/
-# Output: out/kokoro_heart_v2/ (voice.wav units.bin di.bin wo.bin dict.txt index.json)
-#         -> upload all six to the Core (Audio/WordLib/kokoro_heart_v2/)
+# Output: out/kokoro_heart_v3/ (voice.vqa units.bin di.bin wo.bin dict.txt index.json)
+#         -> upload all six to the Core (Audio/WordLib/kokoro_heart_v3/)
 # Progress: tail -f build.log      Stop: kill $(cat build.pid)
 
 set -e
@@ -48,7 +48,7 @@ CPUJOBS=$(( PCORES / 3 )); [ "$CPUJOBS" -lt 1 ] && CPUJOBS=1
 
 bench() {  # bench <device> <jobs> -> seconds for 24 sentences
   local t0=$(date +%s)
-  "$VPY" -u build_phonevoice.py --name _bench --sentences 24 --dict-words 0 --jobs "$2" --device "$1" \
+  "$VPY" -u build_phonevoice.py --name _bench --sentences 24 --carrier-words 0 --dict-words 0 --jobs "$2" --device "$1" \
     --out .bench >/dev/null 2>&1 || { echo 99999; return; }
   echo $(( $(date +%s) - t0 ))
 }
@@ -59,10 +59,10 @@ rm -rf .bench
 if [ "$T_MPS" -lt "$T_CPU" ]; then DEV=mps; JOBS=2; else DEV=cpu; JOBS=$CPUJOBS; fi
 echo "== Using $DEV with $JOBS processes"
 
-ARGS=(--name kokoro_heart_v2 --label "Heart (US, female)" --voice af_heart --sentences 6000 --dict-words 150000)
+ARGS=(--name kokoro_heart_v3 --label "Heart (US, female)" --voice af_heart --sentences 8000 --carrier-words 12000 --dict-words 150000)
 caffeinate -i nohup "$VPY" -u build_phonevoice.py "${ARGS[@]}" --jobs "$JOBS" --device "$DEV" --out out "$@" \
   > build.log 2>&1 &
 echo $! > build.pid
 echo "== Full build running (pid $(cat build.pid)); the Mac stays awake until it finishes."
 echo "   Progress:  tail -f \"$(pwd)/build.log\""
-echo "   Result:    $(pwd)/out/kokoro_heart_v2/ (upload every file in it)"
+echo "   Result:    $(pwd)/out/kokoro_heart_v3/ (upload every file in it)"

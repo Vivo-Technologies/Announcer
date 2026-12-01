@@ -12,3 +12,4 @@ build.pid
 .DS_Store
 eng_lib/
 tests/nv_test_voice.wav
+unitvoice/vqa/vqa_enc

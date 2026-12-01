@@ -5,9 +5,11 @@
 -- Text-to-speech announcements that run entirely on the Q-SYS Core: no internet, no server, no paid service.
 --   Type a message (UCI text box = on-screen keyboard), pick a Voice, press Announce.
 --   Natural Voice v2: phone-level unit selection over a Kokoro-read corpus stored on the Core
---   (media/Audio/WordLib/<name>/: voice.wav, units.bin, di.bin, wo.bin, dict.txt, index.json, made by
+--   (media/Audio/WordLib/<name>/: voice.vqa (or voice.wav), units.bin, di.bin, wo.bin, dict.txt, index.json, made by
 --   unitvoice/build_phonevoice.py). Known words and phrases play as recorded; any other word is built sound by
 --   sound from its pronunciation. The result is saved in media/Audio/Announce/ and played.
+--   The recordings are stored compressed (VQA1, 3.5:1, decoded to 16-bit in Lua), so ~30 h of speech fit in
+--   1.45 GB; 0.6 libraries with an uncompressed voice.wav still work.
 -- Setup page: pause lengths, join smoothing and site Pronunciations ("Ruiz = roo ease", one per line).
 -- Audio Player (property):
 --   Built-in              an embedded 1-track Audio Player wired to the plugin's "Audio Output" pin
@@ -15,7 +17,7 @@
 -- Every generated message is kept (Cached Messages) so a repeat plays instantly.
 -- Lua never touches the player's audio; it writes the file and drives the player's root / filename / play / stop.
 
-BuildVersion = "0.6.0.0"
+BuildVersion = "0.7.0.0"
 
 PluginInfo = {
   Name = "Vivo~Announcer v" .. BuildVersion,
@@ -167,7 +169,7 @@ function GetControlLayout(props)
     Label("Playing", 352, 236, 60, 10)
   elseif page == "Setup" then
     local y = 36
-    table.insert(graphics, {Type = "Label", Text = "Voices: media/Audio/WordLib/<name>/voice.wav + index.json",
+    table.insert(graphics, {Type = "Label", Text = "Voices: media/Audio/WordLib/<name>/ (all six library files)",
       FontSize = 10, HTextAlign = "Left", Color = grey, Position = {8, y}, Size = {w - 16, 16}})
     y = y + 22
     Btn("RefreshVoices", "Rescan Libraries", 140, y, 130, 24, accent)
@@ -635,7 +637,7 @@ if Controls then
     return fh:read(len)
   end
 
-  -- voice libraries: media/Audio/WordLib/<name>/ (index.json, units.bin, di.bin, wo.bin, dict.txt, voice.wav)
+  -- voice libraries: media/Audio/WordLib/<name>/ (index.json, units.bin, di.bin, wo.bin, dict.txt, voice.vqa or .wav)
   WordLibDir = "media/Audio/WordLib"
   PhoneLibs = {}
 
@@ -651,7 +653,6 @@ if Controls then
   NvWordsPerTick = 6  -- most words looked up per timer event
   NvSearchesPerTick = 24  -- dictionary searches per timer event (an unknown word can need ~35 on its own)
   NvStepsPerTick = 1  -- Viterbi steps per timer event (one step is up to ~40k instructions on a full library)
-  NvRunsPerTick = 1   -- rendered stretches (each may need a pitch-aligned splice) per timer event
   NvRec = "<I4I2I2BBI2BBBbbbbbbbb"  -- units.bin record, 23 bytes (see build_phonevoice.py)
   NvRecSize = 23
   NvDefaults = {comma = 200, stop = 380, smooth = 7}
@@ -687,7 +688,10 @@ if Controls then
         table.insert(byFirst[a], v)
       end
     end
-    return {kind = "phones", path = folder .. "/voice.wav", dictPath = folder .. "/dict.txt",
+    local audio = type(j.audio) == "table" and j.audio or {}
+    local codec = audio.codec == "vqa1" and "vqa1" or "pcm16"  -- 0.6 libraries have no "audio": 16-bit voice.wav
+    return {kind = "phones", codec = codec, dictPath = folder .. "/dict.txt",
+      path = folder .. "/" .. (type(audio.file) == "string" and audio.file or "voice.wav"),
       rate = math.tointeger(tonumber(j.rate)), units = units, n = #units // NvRecSize, di = di, diIx = j.di, wo = wo,
       woIx = j.wo or {}, pid = pid, vid = vid, stress = stress, byFirst = byFirst,
       label = type(j.label) == "string" and j.label or folder}
@@ -1035,6 +1039,7 @@ if Controls then
         end
       end
     end
+    job.lastPool = #pool
     local scored = {}
     for _, u in ipairs(pool) do
       scored[#scored + 1] = {u, NvTargetCost(job, i, u)}
@@ -1147,80 +1152,188 @@ if Controls then
     return clip:sub(2 * (lag + W) + 1)
   end
 
+  --*** VQA1 decoder (unitvoice/vqa/vqa_enc.c): 4-bit adaptive prediction, 510 samples per 288-byte frame ***
+  VqaSF = {1, 7, 21, 45, 84, 138, 211, 304, 421, 562, 731, 928, 1157, 1419, 1715, 2048}
+  VqaMul = {0.25, -0.25, 0.85, -0.85, 1.6, -1.6, 2.5, -2.5, 3.5, -3.5, 4.7, -4.7, 6.2, -6.2, 8, -8}
+  VqaDQ = {}
+  for si, sf in ipairs(VqaSF) do
+    VqaDQ[si] = {}
+    for q, m in ipairs(VqaMul) do
+      local v = math.floor(sf * math.abs(m) + 0.5)
+      VqaDQ[si][q] = m < 0 and -v or v
+    end
+  end
+  NvFramesPerTick = 2  -- VQA frames decoded per timer event (~17k instructions each)
+  PackFmt = setmetatable({}, {__index = function(t, n)
+    local f = "<" .. string.rep("i2", n)
+    t[n] = f
+    return f
+  end})
+
+  -- decode the frame at byte pos of b; samples go to out[1..510]
+  function VqaDecodeFrame(b, pos, out, slices)
+    local h1, h2, h3, h4, w1, w2, w3, w4 = string.unpack(">i2i2i2i2i2i2i2i2", b, pos)
+    pos = pos + 16
+    local n = 0
+    for _ = 1, slices do
+      local word = string.unpack(">i8", b, pos)
+      pos = pos + 8
+      local dq = VqaDQ[((word >> 60) & 15) + 1]
+      for sh = 56, 0, -4 do
+        local d = dq[((word >> sh) & 15) + 1]
+        local r = (w1 * h1 + w2 * h2 + w3 * h3 + w4 * h4) // 8192 + d
+        if r > 32767 then
+          r = 32767
+        elseif r < -32768 then
+          r = -32768
+        end
+        local delta = d // 16
+        if h1 < 0 then w1 = w1 - delta else w1 = w1 + delta end
+        if h2 < 0 then w2 = w2 - delta else w2 = w2 + delta end
+        if h3 < 0 then w3 = w3 - delta else w3 = w3 + delta end
+        if h4 < 0 then w4 = w4 - delta else w4 = w4 + delta end
+        h1, h2, h3, h4 = h2, h3, h4, r
+        n = n + 1
+        out[n] = r
+      end
+    end
+    return n
+  end
+
+  function VqaHeader(fh)
+    local h = FsReadRange(fh, 0, 24)
+    if not h or #h < 24 or h:sub(1, 4) ~= "VQA1" then
+      return nil
+    end
+    local _, rate, n, fs, fb = string.unpack("<c4I4I8I2I2", h)
+    return {rate = rate, n = n, fs = fs, fb = fb, slices = (fb - 16) // 8}
+  end
+
   -- path -> wav, one stretch of contiguous diphones at a time. A pause in the message becomes silence of the set
-  -- length (stretches break at pauses, so the Pause controls always apply).
+  -- length (stretches break at pauses, so the Pause controls always apply). Each call does a bounded piece of
+  -- work - plan the next stretch and decode a few frames of it, or splice it on - so no timer event grows large.
   function NvRenderBegin(job, path, rate)
     local lib = job.lib
     local fh, err = io.open(lib.path, "rb")
     if not fh then
       return nil, "Cannot open " .. lib.path .. ": " .. tostring(err)
     end
-    return {job = job, path = path, fh = fh, i = 1, parts = {Silence(0.12, lib.rate)}, audio = false,
-      scale = 100 / math.max(50, math.min(200, rate)), win = math.floor(NvSettings.smooth * lib.rate),
-      maxlag = math.floor(0.006 * lib.rate)}
+    local r = {job = job, path = path, fh = fh, i = 1, parts = {Silence(0.12, lib.rate)}, audio = false,
+      phase = "plan", scale = 100 / math.max(50, math.min(200, rate)), win = math.floor(NvSettings.smooth * lib.rate),
+      maxlag = math.floor(0.006 * lib.rate), buf = {}}
+    if lib.codec == "vqa1" then
+      r.vqa = VqaHeader(fh)
+      if not r.vqa or r.vqa.rate ~= lib.rate then
+        fh:close()
+        return nil, lib.path .. " is not a VQA1 file for this library"
+      end
+    end
+    return r
+  end
+
+  -- sample range of the stretch that starts at diphone r.i (sets r.k, the last diphone in it)
+  function NvPlanStretch(r)
+    local job, path = r.job, r.path
+    local T, n, sr = job.t, #path, job.lib.rate
+    local i = r.i
+    local k = i
+    while k < n and not job.half[k] and path[k + 1] == path[k] + 1 and T[k + 1].ph ~= 0 do
+      k = k + 1
+    end
+    local ua = NvU(job, path[i])
+    local s = ua.s + ua.mid
+    if ua.ph == 0 then
+      s = math.max(s, ua.s + ua.len - math.floor(0.03 * sr))
+    end
+    local e
+    if job.half[k] then
+      local uk = NvU(job, path[k])
+      e = uk.s + uk.len
+    else
+      local ub = NvU(job, path[k] + 1)
+      e = ub.s + ub.mid
+      if ub.ph == 0 then
+        e = math.min(e, ub.s + math.floor(0.06 * sr))
+      end
+    end
+    r.k = k
+    return s, math.max(e, s + 2)
   end
 
   -- true when finished (r.wav set), nil + error on failure, false when more steps are needed
-  function NvRenderStep(r, runs)
-    local job, path = r.job, r.path
-    local T = job.t
-    local n = #path
-    local sr = job.lib.rate
-    local done = 0
-    while r.i <= n and done < runs do
-      local i = r.i
-      local k = i
-      while k < n and not job.half[k] and path[k + 1] == path[k] + 1 and T[k + 1].ph ~= 0 do
-        k = k + 1
-      end
-      local ua = NvU(job, path[i])
-      local s = ua.s + ua.mid
-      if ua.ph == 0 then
-        s = math.max(s, ua.s + ua.len - math.floor(0.03 * sr))
-      end
-      local e
-      if job.half[k] then
-        local uk = NvU(job, path[k])
-        e = uk.s + uk.len
-      else
-        local ub = NvU(job, path[k] + 1)
-        e = ub.s + ub.mid
-        if ub.ph == 0 then
-          e = math.min(e, ub.s + math.floor(0.06 * sr))
-        end
-      end
-      e = math.max(e, s + 2)
-      local ok, clip = pcall(FsReadRange, r.fh, 44 + 2 * s, 2 * (e - s))
-      if not ok or not clip or #clip ~= 2 * (e - s) then
+  function NvRenderStep(r)
+    local job, T, sr = r.job, r.job.t, r.job.lib.rate
+    if r.phase == "plan" then
+      if r.i > #r.path then
         r.fh:close()
-        return nil, "Read failed at sample " .. s
+        r.parts[#r.parts + 1] = Silence(0.3, sr)
+        local data = table.concat(r.parts)
+        r.wav = WavHeader(#data, sr) .. data
+        return true
       end
-      if T[i].ph == 0 and i > 1 then
-        r.parts[#r.parts + 1] = Silence((T[i].p == 2 and NvSettings.stop or NvSettings.comma) * r.scale, sr)
-        r.audio = false
-      elseif r.audio then
-        clip = NvSplice(r, clip)
+      local s, e = NvPlanStretch(r)
+      if r.vqa then
+        local v = r.vqa
+        if e > v.n then
+          r.fh:close()
+          return nil, "Library audio ends before sample " .. e
+        end
+        r.cs, r.ce, r.f, r.pieces = s, e, s // v.fs, {}
+        r.phase = "decode"  -- planning is cheap: start decoding in this same call
+      else
+        local ok, clip = pcall(FsReadRange, r.fh, 44 + 2 * s, 2 * (e - s))
+        if not ok or not clip or #clip ~= 2 * (e - s) then
+          r.fh:close()
+          return nil, "Read failed at sample " .. s
+        end
+        r.clip = clip
+        r.phase = "join"  -- a plain read is cheap: splice in this same call
       end
-      r.parts[#r.parts + 1] = clip
-      r.audio = true
-      r.i = k + 1
-      done = done + 1
     end
-    if r.i <= n then
+    if r.phase == "decode" then
+      local v = r.vqa
+      local last = (r.ce - 1) // v.fs
+      local upto = math.min(last, r.f + NvFramesPerTick - 1)
+      local ok, b = pcall(FsReadRange, r.fh, 24 + r.f * v.fb, (upto - r.f + 1) * v.fb)
+      if not ok or not b or #b ~= (upto - r.f + 1) * v.fb then
+        r.fh:close()
+        return nil, "Read failed at frame " .. r.f
+      end
+      for f = r.f, upto do
+        local n = VqaDecodeFrame(b, 1 + (f - r.f) * v.fb, r.buf, v.slices)
+        local a = math.max(1, r.cs - f * v.fs + 1)
+        local z = math.min(n, r.ce - f * v.fs)
+        r.pieces[#r.pieces + 1] = string.pack(PackFmt[z - a + 1], table.unpack(r.buf, a, z))
+      end
+      r.f = upto + 1
+      if r.f > last then
+        r.clip = table.concat(r.pieces)
+        r.pieces = nil
+        r.phase = "join"
+      end
       return false
     end
-    r.fh:close()
-    r.parts[#r.parts + 1] = Silence(0.3, sr)
-    local data = table.concat(r.parts)
-    r.wav = WavHeader(#data, sr) .. data
-    return true
+    -- join: a pause becomes silence; otherwise splice onto what came before
+    local i, clip = r.i, r.clip
+    if T[i].ph == 0 and i > 1 then
+      r.parts[#r.parts + 1] = Silence((T[i].p == 2 and NvSettings.stop or NvSettings.comma) * r.scale, sr)
+      r.audio = false
+    elseif r.audio then
+      clip = NvSplice(r, clip)
+    end
+    r.parts[#r.parts + 1] = clip
+    r.audio = true
+    r.clip = nil
+    r.i = r.k + 1
+    r.phase = "plan"
+    return false
   end
 
   -- start a chunked build; onDone(wav, notes) or onDone(nil, error). notes = {spelled = {...}, guessed = {...}}
   function NvBuildAsync(lib, text, rate, id, onDone)
     local toks = Tokenize(text)
     local job = {lib = lib, t = {{ph = 0, st = 0, p = 2, wid = 0, wpos = 0}}, cols = {}, rc = {}, half = {},
-      spelled = {}, guessed = {}, tok = 1, i = 1, dict = DictOpen(lib.dictPath)}
+      spelled = {}, guessed = {}, tok = 1, i = 1, dict = DictOpen(lib.dictPath), ticks = 1, t0 = Timer.Now()}
     if not job.dict then
       onDone(nil, "Cannot open " .. lib.dictPath)
       return
@@ -1240,12 +1353,14 @@ if Controls then
       if Cancelled() then
         return
       end
-      local ok, err = NvRenderStep(r, NvRunsPerTick)
+      local ok, err = NvRenderStep(r)
       if ok == nil then
         onDone(nil, err)
       elseif ok then
-        onDone(r.wav, {spelled = job.spelled, guessed = job.guessed})
+        onDone(r.wav, {spelled = job.spelled, guessed = job.guessed, seconds = Timer.Now() - job.t0,
+          ticks = job.ticks})
       else
+        job.ticks = job.ticks + 1
         Timer.CallAfter(RenderTick, 0.001)
       end
     end
@@ -1263,6 +1378,7 @@ if Controls then
       end
       job.i = stop + 1
       if job.i <= #T - 1 then
+        job.ticks = job.ticks + 1
         Timer.CallAfter(SearchTick, 0.001)
         return
       end
@@ -1272,6 +1388,7 @@ if Controls then
         onDone(nil, err)
         return
       end
+      job.ticks = job.ticks + 1
       Timer.CallAfter(RenderTick, 0.001)
     end
     local function WordTick()
@@ -1285,6 +1402,7 @@ if Controls then
         job.tok = job.tok + 1
       end
       if job.tok <= #toks then
+        job.ticks = job.ticks + 1
         Timer.CallAfter(WordTick, 0.001)
         return
       end
@@ -1299,6 +1417,7 @@ if Controls then
         onDone(nil, "Nothing to say")
         return
       end
+      job.ticks = job.ticks + 1
       Timer.CallAfter(SearchTick, 0.001)
     end
     WordTick()
@@ -1368,6 +1487,8 @@ if Controls then
         return
       end
       TouchCache(file)
+      print(string.format("Speech built in %.2f s (%d timer events, %.1f s of audio)", notes.seconds, notes.ticks,
+        (#wav - 44) / 2 / lib.rate))
       local msg = {}
       if #notes.guessed > 0 then
         msg[#msg + 1] = "sounded out: " .. table.concat(notes.guessed, ", ")

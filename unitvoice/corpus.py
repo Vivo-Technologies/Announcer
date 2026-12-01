@@ -13,7 +13,7 @@ Version 0.1.0.0  Vivo Technologies
 import random
 import re
 
-__version__ = "0.2.0.0"
+__version__ = "0.3.0.0"
 
 ONES = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"]
 MINUTES = ["o'clock", "oh five", "ten", "fifteen", "twenty", "twenty five", "thirty", "thirty five", "forty",
@@ -364,6 +364,97 @@ An ambulance is on the way. Please keep the hallway clear.
 A medical emergency is in progress in the lobby. Please avoid the area.
 Thank you, and have a wonderful weekend.
 """.strip().splitlines()
+
+
+# 0.3: carrier sentences give everyday words a recording INSIDE a sentence (natural rhythm and pitch), twice
+# each in different positions, instead of the old list reading. Frames are picked by the word's part of speech;
+# the meaning can be odd, the delivery is what matters.
+# words never recorded (profanity, slurs, sexual and violent terms), kept as SHA-1 prefixes so the repo does not
+# spell them out
+BLOCKED_SHA1 = {
+    "02ac484597c8", "03913c546d46", "0391a1e58f32", "08bc5beda7a9", "0b77230a89e4", "0fd1c08d42b8", "11dbf66d28b6",
+    "1ac5f681171f", "1f45855e4097", "1f49e04244df", "1f956b5138bf", "21554666d275", "22bf5d4a65ff", "23c1bf668c18",
+    "266f83d202fa", "2e71777dff35", "2f61cb7837b8", "2f9396139d37", "305f0a31538b", "320d1a474a0d", "327c4c086e0a",
+    "3417fa9d4857", "35ed5406781e", "379e0f698d41", "3844f1150f73", "3852a12677f0", "38d0f91a99c5", "39f6f95327b3",
+    "3b19ecd69b49", "3bf858ffe8f9", "3e83b13d99bf", "46e6f4054939", "4717776eff52", "48391cd64f4e", "4b8cfc115af4",
+    "4dbc8c31da4f", "4fbfb353fd0d", "5060d1d2e7a8", "564eaf0d2917", "56ece01521bf", "57456e092ee2", "57d7bb0a67cc",
+    "595ed903cafe", "5c9b0c957784", "627b6a2d0014", "63aef6ff8e1e", "666d5e1c8c84", "66e7a97c5557", "68bb04bd54b8",
+    "6a3578663cb2", "6ab3adb9fbf3", "6b7b1987ddad", "6b80a34a0eed", "703f115eb4f3", "737de7673447", "7f50fd4afd66",
+    "819d7c152e96", "842df0e20f51", "85fe8de475bc", "8b7cef62e842", "8c4947e96c7c", "921f208a404d", "926dee392274",
+    "95e261baa83e", "9d3ec51f6f84", "9d6e000fc636", "a2b7429c2d54", "a9c241cebb7c", "ab14d94055e7", "ab440bfa3242",
+    "ac04b70e6de3", "ae972466bae3", "b1aa14315bdb", "b5af50a4c265", "b60d121b438a", "b6928c296eb2", "bbbb7904a751",
+    "bcee59cecbc4", "bf5afc18dfbc", "bff272e9d673", "c0049442a7ca", "c016fad84319", "c177922cb771", "c22d4a0c9612",
+    "c80f5bc166cd", "c976720ffb80", "cdb96284a9ff", "cecafb4d7ac2", "d6791ddba07d", "d7eb2aa54ec8", "dcd6732d222b",
+    "dd48bac63c1c", "dfb04e6fdc8e", "e248b608ffa3", "e3a82186438a", "e49524050d4b", "e60a7eb67994", "e984805ca93b",
+    "ebbe2e8ed1f6", "eceaa854cf8e", "f0b5bcedceba", "f1ca6ecc6865", "f73127d74a6a", "f76ed590b7a5", "f8a17e958f70",
+    "f9c8390832e5", "fb1e9628fbb6", "fb8bba6c13c1", "fbb26a620528", "fefacb3323cc",
+}
+
+
+def blocked(w):
+    import hashlib
+    return hashlib.sha1(w.encode()).hexdigest()[:12] in BLOCKED_SHA1
+
+
+# frames by Penn tag (spaCy tag_): the word sits mid-sentence in one frame and near the end in another
+FRAMES = {
+    "NN": ["Please bring the {w} to the front desk.", "Have you seen the {w} today?", "Thank you for the {w}.",
+           "There is a note about the {w} at the front desk.", "The {w} is in the main office.",
+           "We will talk about the {w} after lunch."],
+    "NNS": ["Please bring the {w} to the front desk.", "Have you seen the {w} today?", "Thank you for the {w}.",
+            "The {w} are in the main office.", "We will talk about the {w} after lunch."],
+    "NNP": ["{W}, please come to the front desk.", "Please welcome {W} to the stage.", "This message is for {W}.",
+            "Would {W} please call the main office.", "Thank you, {W}, for your help today."],
+    "VB": ["We need to {w} before the meeting.", "Please remember to {w} today.", "Did you {w} yesterday?",
+           "Everyone will {w} at noon.", "You may {w} when you are ready."],
+    "VBG": ["Everyone is {w} right now.", "We will be {w} after lunch.", "Thank you for {w} with us.",
+            "Are you {w} today?"],
+    "VBD": ["The team {w} it yesterday.", "We {w} after the meeting.", "Everyone {w} on time today."],
+    "VBN": ["It has been {w} already.", "The room was {w} this morning.", "Has it been {w} yet?"],
+    "VBZ": ["The schedule {w} every week.", "It {w} at the front desk.", "Everyone knows it {w}."],
+    "JJ": ["Everything looks {w} today.", "It was a very {w} afternoon.", "Is the room {w} enough?",
+           "The new schedule is {w}.", "We hope your visit is {w}."],
+    "RB": ["Please walk {w} to the exit.", "We will begin {w}.", "The doors will open {w} this morning.",
+           "Please speak {w} in the library."],
+}
+
+
+def lexical_sentences(n_words=12000, per_word=2, seed=1, skip=()):
+    """carrier sentences for common English words (wordfreq order), framed by part of speech (spaCy tag_)"""
+    from wordfreq import top_n_list
+    import spacy
+    nlp = spacy.load("en_core_web_sm", disable=["parser", "ner", "lemmatizer"])
+    r = random.Random(seed)
+    skip = set(skip)
+    words = [w for w in top_n_list("en", n_words * 3)
+             if re.fullmatch(r"[a-z]{2,}", w) and w not in skip and not blocked(w)][:int(n_words * 1.6)]
+    out = []
+    kept = 0
+    for w, doc in zip(words, nlp.pipe(words, batch_size=2000)):
+        frames = FRAMES.get(doc[0].tag_) if len(doc) == 1 else None
+        if not frames:
+            continue
+        for f in r.sample(frames, min(per_word, len(frames))):
+            out.append(f.format(w=w, W=w.capitalize()))
+        kept += 1
+        if kept >= n_words:
+            break
+    r.shuffle(out)
+    return out
+
+
+def interleave(a, b):
+    """a and b mixed evenly, so a size cap that stops the build early still keeps both kinds"""
+    out = []
+    i = j = 0
+    while i < len(a) or j < len(b):
+        if j >= len(b) or (i < len(a) and i * len(b) <= j * len(a)):
+            out.append(a[i])
+            i += 1
+        else:
+            out.append(b[j])
+            j += 1
+    return out
 
 
 def build_corpus(n=6000, seed=1, extra_path=None):

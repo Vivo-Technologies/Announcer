@@ -1,7 +1,8 @@
 -- Offline runtime test for Announcer.qplug, Natural Voice v2 (phone-level unit selection) engine
 -- Part 1: a hand-made library (tests/nv_tinylib.lua): dictionary search, endings, compounds, spelling, site
 --         pronunciations, Viterbi prefers whole recorded stretches, assembling an unrecorded word, phrase-final
---         units, pauses, pitch-aligned splice, chunked ticks, Stop.
+--         units, pauses, pitch-aligned splice, chunked ticks, Stop; the VQA1 decoder against a fixture made by
+--         the C encoder, and the same builds from a compressed (VQA1) library.
 -- Part 2 (when NV_ROOT is set): a real library from unitvoice/build_phonevoice.py; writes samples to NV_OUT.
 
 TMP = TMP or "."
@@ -19,9 +20,10 @@ Mock.LoadScript("../Announcer.qplug")
 AssertEq(StatusCode, 3, "no voice library yet")
 dofile("nv_tinylib.lua")
 
-local j, units, di, wo = MakeTinyLib(TMP)
+local j, units, di, wo = MakeTinyLib(TMP, "pcm16")
 lib = NvMakeLib(TMP, j, units, di, wo)
-lib.path = TMP .. "/tiny_voice.wav"
+AssertEq(lib.codec, "pcm16", "uncompressed library")
+AssertEq(lib.path, TMP .. "/tiny_voice.wav", "audio file from index.json")
 lib.dictPath = TMP .. "/tiny_dict.txt"
 AssertEq(lib.n, 41, "41 recorded sounds")
 
@@ -209,6 +211,91 @@ do
   Assert(done, "chunked build finished")
 end
 Mock.realprint("Natural Voice: heaviest timer event (tiny library) = " .. maxTick .. " Lua instructions")
+
+--*** VQA1 decoder: bit-exact against unitvoice/vqa (fixture encoded by vqa_enc.c, decoded by vqa.py) ***
+do
+  local fh = io.open("fixtures/vqa_sample.vqa", "rb")
+  local v = VqaHeader(fh)
+  Assert(v ~= nil, "fixture header")
+  AssertEq(v.n, 1530, "fixture samples")
+  AssertEq(v.fs, 510, "frame samples")
+  AssertEq(v.fb, 288, "frame bytes")
+  local b = FsReadRange(fh, 24, 3 * v.fb)
+  fh:close()
+  local y, buf = {}, {}
+  for f = 0, 2 do
+    local n = VqaDecodeFrame(b, 1 + f * v.fb, buf, v.slices)
+    for k = 1, n do y[#y + 1] = buf[k] end
+  end
+  local sum, weighted = 0, 0
+  for k = 1, 1530 do
+    sum = sum + y[k]
+    weighted = weighted + y[k] * ((k - 1) % 97 + 1)
+  end
+  AssertEq(table.concat({y[1], y[2], y[3], y[4], y[5]}, ","), "3368,5769,7972,9374,10279", "first samples")
+  AssertEq(y[1001], 9700, "sample 1000")
+  AssertEq(sum, 282480, "sum of samples matches the reference decoder")
+  AssertEq(weighted, 30722944, "weighted sum matches the reference decoder")
+  -- one frame costs well under the per-event budget
+  local n = 0
+  debug.sethook(function() n = n + 1 end, "", 1)
+  VqaDecodeFrame(b, 1, buf, v.slices)
+  debug.sethook()
+  Assert(n * NvFramesPerTick < 45000, "frames per tick fit the budget (" .. n .. " per frame)")
+  Mock.realprint("VQA1: one 510-sample frame = " .. n .. " Lua instructions")
+end
+
+-- the Lua test encoder and the plugin decoder agree, and quality holds on a voiced wave
+do
+  local x = {}
+  for k = 1, 2000 do
+    x[k] = math.floor(9000 * math.sin(k * 0.05) + 3000 * math.sin(k * 0.31) + 0.5)
+  end
+  local f = VqaEncode(x, 24000)
+  local v = {fs = 510, fb = 288, slices = 34}
+  local y, buf = {}, {}
+  for fr = 0, 3 do
+    local n = VqaDecodeFrame(f, 25 + fr * v.fb, buf, v.slices)
+    for k = 1, n do y[#y + 1] = buf[k] end
+  end
+  local se, ne = 0, 0
+  for k = 1, 2000 do
+    se = se + x[k] * x[k]
+    ne = ne + (x[k] - y[k]) ^ 2
+  end
+  local snr = 10 * math.log(se / ne, 10)
+  Assert(snr > 30, string.format("round trip SNR %.1f dB", snr))
+end
+
+--*** the same builds from a compressed library ***
+RemoveTinyLib(TMP)
+j, units, di, wo = MakeTinyLib(TMP, "vqa1")
+lib = NvMakeLib(TMP, j, units, di, wo)
+AssertEq(lib.codec, "vqa1", "compressed library")
+AssertEq(lib.path, TMP .. "/tiny_voice.vqa", "voice.vqa from index.json")
+lib.dictPath = TMP .. "/tiny_dict.txt"
+wav, notes = Build("The lobby will close.")
+Assert(wav ~= nil, "built from VQA1: " .. tostring(notes))
+AssertEq(UnitsIn(wav), "1,2,3,4,5,6,7,8,9,10,11,12,13,14,15", "VQA1: recorded sentence played as recorded")
+wav = Build("The lobby, will close.")
+s1 = LongestSilence(wav)
+Assert(s1 >= math.floor(0.19 * TinySR) and s1 <= math.floor(0.21 * TinySR), "VQA1: comma pause (" .. s1 .. ")")
+wav, notes = Build("The pole will open.")
+Assert(wav ~= nil and #notes.spelled == 0, "VQA1: assembled word")
+local _, _, _, _, _, _, _, sr2, _, _, bits2, _, dlen2 = string.unpack("<c4I4c4c4I4I2I2I4I4I2I2c4I4", wav)
+Assert(sr2 == TinySR and bits2 == 16 and dlen2 == #wav - 44, "VQA1: output is 16-bit WAV at the library rate")
+-- a truncated audio file is reported, not crashed on
+do
+  local fh = io.open(lib.path, "rb")
+  local full = fh:read("a")
+  fh:close()
+  fh = io.open(lib.path, "wb")
+  fh:write(full:sub(1, 24 + 288))
+  fh:close()
+  local w3, e3 = Build("The lobby will close.")
+  Assert(w3 == nil and type(e3) == "string" and e3:find("Read failed", 1, true), "truncated file -> error (" ..
+    tostring(e3) .. ")")
+end
 RemoveTinyLib(TMP)
 
 --*** Part 2: a real library ***
