@@ -51,10 +51,53 @@ Comma pause ms (200), Sentence pause ms (380), Join smoothing ms (7), Pronunciat
 
 **Not yet proven on a Core (0.6/0.7):** loading `units.bin` (~25 MB string) into Lua memory; `dict.txt` binary search speed; Lua decode speed of VQA1; how long a build takes in real time (number of timer events x the Core's timer granularity - the printed "Speech built in" line answers this).
 
-## Next steps
-1. **On Windows / the Core:** pull, install the plugin, delete the old library folder on the Core, upload the v3 release files to `Audio/WordLib/kokoro_heart_v3`, Rescan, Clear Cache. Listen, and report the "Speech built in" lines.
-2. If builds feel slow on the Core, the cost is in timer events: cut search work (`NvK`, `NvGather`) or decode more frames per event if the Core allows more instructions.
-3. Quality ideas: Pierce's real announcements via `--extra` (largest gain); pitch smoothing across joins (PSOLA, also gives a real speed control); learned letter-to-sound rules for names the dictionary lacks.
+## Next steps: the refinement plan (agreed with Pierce, 2026-12-02)
+
+**Where it stands:** 0.7.0.0 with `kokoro_heart_v3` is uploaded and running on Pierce's home Core. Pierce: "it is a lot better but still pretty choppy". He asked how to get to the "this sounds actually good" range, and whether the system can build a sentence, judge how natural it sounds and keep processing until it sounds good.
+
+**What Pierce was told:**
+- Join smoothing is only the crossfade at a seam.
+- The remaining choppiness is pitch, level and timing jumps between pieces, which a crossfade cannot fix.
+- Arbitrary text on a Core tops out around unit-selection quality ("Siri 2016"). Neural quality for any sentence needs a live neural model, which can't run on a Core.
+- Predictable announcements can reach near-Kokoro quality.
+
+**Still open from the Core test:** the "Speech built in X s" lines, and the 2-3 worst-sounding messages from Pierce. Ask for them if they aren't in the conversation yet. They tell whether the main fault is pitch jumps, timing, or clipped or smeared sounds.
+
+Do these in order. Measure each step with the scores from step 0 and a listening sample, and publish a library or plugin only when it beats the last one.
+
+### 0. Measurement loop (do first, offline on the Mac)
+This builds the "build, judge, adjust, repeat" loop Pierce asked for. It runs offline; the Core only gets the result.
+- **Test set:** ~300 messages. Mix them as follows:
+  - Pierce's real announcements (from step 1)
+  - announcement-style template messages
+  - everyday sentences outside the corpus
+  - names
+- **Run the plugin's exact Lua** for each message (the `NV_ROOT` test path), so the scores match the Core bit for bit.
+- **Score every output two ways:**
+  - **Distance from Kokoro live:** the existing spectral DTW measure.
+  - **Predicted naturalness (MOS):** an open speech-quality model, for example UTMOS (`SpeechMOS` / `utmos22_strong`). Check its licence before relying on it.
+  - **Also log:** join count, pitch jump at each join (semitones), and level jump at each join (dB).
+- **Auto-tune:** search the cost weights to maximise mean MOS without making the DTW distance worse. Weights to tune: join-cost terms (mel-cepstral, pitch per semitone, level), target-cost terms (stress, same word, neighbour phones, phrase-final), candidate counts (`NvK`, `NvGather`) and the crossfade length. Use a grid or random search, then refine.
+- **Keep the per-event instruction limit:** recheck the heaviest timer event; it must stay well under 85k.
+- **Deliver:** a short table, old weights against new, with mean MOS, DTW and the 10 worst messages; and listening pairs in `samples/`.
+
+### 1. Pierce's real announcements in the corpus (largest gain)
+- Ask Pierce for 50-200 announcements his clients actually make, plus the slot values: room and area names, event names, times, staff names, vehicles.
+- Expand the templates with the slot values, recording each slot value inside its real sentence. Then rebuild with `--extra` (or as corpus templates).
+- Whole matching sentences then play almost untouched, near Kokoro quality. Public-address and train-station systems work this way.
+- **Size budget:** the library must stay at about 1.45 GB. Make room by trimming the rarest carrier words, not the announcement sentences.
+
+### 2. Pitch and timing smoothing across joins (PSOLA)
+- **Pitch marks:** at build time, store pitch marks (glottal epochs) per unit or per frame region, or compute them cheaply on the Core from the decoded audio.
+- **Prosody target:** at render time, build a smooth pitch contour across each phrase. Use a simple declination line through the selected units' own pitch, and pull the pitch at each join toward the average of both sides.
+- **TD-PSOLA:** move each stretch's pitch toward the target near the joins, and leave the middles of natural stretches untouched.
+- **Speed:** the same machinery gives a real speech-rate control. Rate now only scales the pauses.
+- **Instruction budget:** PSOLA in Lua is per-sample work. Plan the budget per timer event, and test the cost on the full library before shipping.
+- Score with the loop from step 0. Expect the biggest gain on sentences outside the corpus.
+
+### 3. Smaller items
+- **Letter-to-sound:** learned rules for names that aren't in `dict.txt`, so fewer names are sounded out badly.
+- **Speed:** if builds feel slow on the Core (see the "Speech built in" lines), cut search work (`NvK`, `NvGather`), or decode more frames per event if the instruction budget allows.
 
 ## Files
 
