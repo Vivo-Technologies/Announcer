@@ -1,168 +1,288 @@
--- Offline runtime test for Announcer.qplug (Natural Voice only) with the Built-in player
--- (run: py <KIT>\tools\run_test.py tests\Announcer_test.lua)
--- Covers: no services left, Setup controls, CleanText, CacheFile, no library -> status, Rescan finds a library, old-type library
--- skipped, empty message, Announce -> build -> save -> play, cache hit, prune, Level, Stop cancels a build,
--- player that never starts, Clear Cache.
+-- Offline runtime test for Announcer.qplug 1.0 (message bank, Built-in player)
+-- (run: py <KIT>/tools/run_test.py tests/Announcer_test.lua)
+-- Covers: design time (controls, layouts per page), pure helpers, Azure and Google requests, editing a slot,
+-- Make -> save WAV -> play, remake replaces the file, service errors, Play page buttons, Make Changed queue,
+-- Delete (two presses, timeout), Stop clears the queue, persistence across a restart, Load Voices.
 
-TMP = TMP or "."
+dofile("helpers.lua")
 Properties = {
-  ["Audio Player"] = {Value = "Built-in"},
-  ["Max Message Length"] = {Value = 40}, ["Cached Messages"] = {Value = 2}, ["Debug Print"] = {Value = false},
+  ["Audio Player"] = {Value = "Built-in"}, ["Message Slots"] = {Value = 5}, ["Max Message Length"] = {Value = 60},
+  ["Voice Languages"] = {Value = "en,es"}, ["Debug Print"] = {Value = false},
 }
-Requests = 0
-HttpClient.Upload = function() Requests = Requests + 1 end
-HttpClient.Download = function() Requests = Requests + 1 end
-Folders = {}
-dir = {get = function(p) return Folders[p] or {} end, create = function() end}
-
 Player = Mock.DefineComponent("Player", {"root", "directory", "filename", "play", "stop", "playing", "status", "gain"})
 Played, Stopped = 0, 0
 Player.play.EventHandler = function() Played = Played + 1; Player.playing.Boolean = true end
 Player.stop.EventHandler = function() Stopped = Stopped + 1; Player.playing.Boolean = false end
 Controls.Rate.Value = 100  -- Designer DefaultValues (the mock starts at 0)
-Controls.CommaPause.Value = 200
-Controls.SentencePause.Value = 380
-Controls.Smoothing.Value = 7
-Controls.Melody.Value = 80
 
 Mock.LoadScript("../Announcer.qplug")
 
--- in-memory media/ (the voice.wav itself is a real file in TMP, read with io.open by the renderer)
-Files = {}
-FsExists = function(p) return Files[p] ~= nil end
-FsRead = function(p) return Files[p] end
-FsWrite = function(p, d) Files[p] = d; return true end
-FsRemove = function(p) Files[p] = nil end
-
---*** only the on-Core engine is left ***
-for _, g in ipairs({"Engines", "EnginePiper", "EngineAzure", "EngineGoogle", "EnginePolly", "EngineWordLib",
-  "BuildRequest", "PollySign", "RefreshPiperVoices", "BuildSpeech"}) do
-  AssertEq(_G[g], nil, g .. " removed")
+--*** design time ***
+local function Props(player, slots, page)
+  return {["Audio Player"] = {Value = player}, ["Message Slots"] = {Value = slots}, ["page_index"] = {Value = page}}
 end
-local propNames = {}
-for _, p in ipairs(GetProperties()) do propNames[#propNames + 1] = p.Name end
-AssertEq(table.concat(propNames, ","), "Audio Player,Max Message Length,Cached Messages,Debug Print",
-  "no Voice Engine property")
-for _, c in ipairs(GetControls({["Audio Player"] = {Value = "Built-in"}})) do
-  Assert(({IPAddress = 1, Port = 1, APIKey = 1, Region = 1, AccessKey = 1, SecretKey = 1})[c.Name] == nil,
-    "no service control " .. c.Name)
+local names, plays = {}, 0
+for _, c in ipairs(GetControls(Props("Built-in", 50))) do
+  names[c.Name] = c
 end
-
---*** pure ***
-AssertEq(CleanText("  Hello\r\n  world\t! ", 100), "Hello world !", "clean whitespace")
-AssertEq(CleanText("abc\195\169def", 4), "abc", "cut never splits a UTF-8 char")
-local f1 = CacheFile("kokoro_heart", 100, "Lobby closes")
-Assert(f1:match("^A_%x+%.wav$"), "cache name form " .. f1)
-AssertEq(CacheFile("kokoro_heart", 100, "Lobby closes"), f1, "same input, same file")
-Assert(CacheFile("kokoro_heart", 110, "Lobby closes") ~= f1, "rate changes the file")
-Assert(CacheFile("kokoro_heart", 100, "Lobby closed") ~= f1, "text changes the file")
-
---*** no library yet ***
-AssertEq(StatusCode, 3, "no library -> not present")
-Assert(Controls.Status.String:find("WordLib", 1, true) ~= nil, "status says where to upload")
-Mock.Press(Controls.Message, "hello")
-Mock.Press(Controls.Announce)
-AssertEq(StatusCode, 3, "announce without a library")
-
---*** a tiny v2 library (tests/nv_tinylib.lua): "the lobby will close.", "the pool will open.", "hello." ***
-dofile("nv_tinylib.lua")
-local j, units, di, wo = MakeTinyLib(TMP)
-Folders[WordLibDir] = {{name = "heart", type = "directory"}, {name = "lessac", type = "directory"},
-  {name = "kokoro_old", type = "directory"}, {name = "readme.txt", type = "file"}}
-Files[WordLibDir .. "/heart/index.json"] = rapidjson.encode(j)
-Files[WordLibDir .. "/heart/units.bin"] = units
-Files[WordLibDir .. "/heart/di.bin"] = di
-Files[WordLibDir .. "/heart/wo.bin"] = wo
-Files[WordLibDir .. "/lessac/index.json"] = rapidjson.encode({rate = 22050, words = {hi = {44, 100}}})  -- old type
-Files[WordLibDir .. "/kokoro_old/index.json"] = rapidjson.encode({type = "units", rate = 24000, u = {s = {}}})  -- 0.5
-Mock.Press(Controls.RefreshVoices)
-AssertEq(StatusCode, 0, "library found")
-AssertEq(Controls.Status.String, "Ready, 1 voice", "old Word Library and 0.5 word-based folders are skipped")
-AssertEq(#Controls.Voice.Choices, 1, "one voice")
-AssertEq(Controls.Voice.String, "Heart (US, female)", "voice selected")
-PhoneLibs.heart.path = TMP .. "/tiny_voice.wav"
-PhoneLibs.heart.dictPath = TMP .. "/tiny_dict.txt"
-
---*** empty message ***
-Mock.Press(Controls.Message, "   ")
-Mock.Press(Controls.Announce)
-AssertEq(StatusCode, 1, "empty message warning")
-
---*** announce: build, save, play ***
-local function Finish()
-  for _ = 1, 300 do
-    if not Controls.Busy.Boolean then break end
-    Mock.Advance(0.01)
+AssertEq(names.PlayMsg.Count, 50, "one Play button per slot")
+AssertEq(names.PlayerName, nil, "no player name control for the built-in player")
+Assert(names.APIKey and names.Region and names.Service, "service controls")
+local laidOut = {}
+for page = 1, 3 do
+  for _, player in ipairs({"Built-in", "Named Component"}) do
+    local layout = GetControlLayout(Props(player, 50, page))
+    for k in pairs(layout) do
+      local base = k:match("^(.-) %d+$") or k
+      Assert(names[base] or (base == "PlayerName" and player == "Named Component"), "layout name declared: " .. k)
+      laidOut[base] = true
+      if base == "PlayMsg" then plays = plays + 1 end
+    end
   end
 end
-Mock.Press(Controls.Message, "The lobby will close.")
-Mock.Press(Controls.Announce)
-Assert(Controls.Busy.Boolean, "busy while building")
-Finish()
-Assert(not Controls.Busy.Boolean, "busy off")
-local file = CacheFile("heart", 100, "The lobby will close.")
-local wav = Files["media/Audio/Announce/" .. file]
-Assert(wav ~= nil and wav:sub(1, 4) == "RIFF", "speech saved to media/Audio/Announce")
+for n in pairs(names) do
+  Assert(laidOut[n], "control laid out somewhere: " .. n)
+end
+AssertEq(plays, 100, "50 Play buttons on the Play page (both player modes)")
+
+--*** start-up ***
+AssertEq(StatusCode, 3, "no key -> status 3")
+Assert(Controls.Status.String:find("API key"), "asks for the key")
+AssertEq(Controls.Service.String, "Azure Speech", "Azure by default")
+AssertEq(#Controls.Voice.Choices, 12, "built-in Azure voices")
+AssertEq(#Controls.MessageList.Choices, 5, "one list entry per slot")
+AssertEq(Controls.MessageList.Choices[1], "01  (empty)", "empty entry")
+AssertEq(Controls.Voice.String, "Ava (US, female)", "default voice shown")
+Assert(Controls.PlayMsg[1].IsDisabled, "Play button disabled until made")
+
+--*** pure ***
+AssertEq(CleanText("  Pool\r\n closes\t now ", 100), "Pool closes now", "clean whitespace")
+AssertEq(CleanText("abc\195\169def", 4), "abc", "cut never splits a UTF-8 char")
+AssertEq(XmlEscape("A&B <c> 'd' \"e\""), "A&amp;B &lt;c&gt; &apos;d&apos; &quot;e&quot;", "xml escape")
+AssertEq(LangOf("en-US-AvaMultilingualNeural"), "en-US", "lang of Azure id")
+AssertEq(LangOf("es-US-Neural2-A"), "es-US", "lang of Google id")
+AssertEq(ServiceOf("en-GB-RyanNeural"), "Azure Speech", "Azure id")
+AssertEq(ServiceOf("en-US-Chirp3-HD-Aoede"), "Google Cloud TTS", "Google id")
+AssertEq(WavSeconds(MakeWav(2)), 2.0, "wav length")
+AssertEq(WavSeconds("nope"), nil, "not a wav")
+AssertEq(WavSeconds(MakeWav(1, true)), 1.0, "wav with a LIST chunk and data size 0")
+AssertEq(SlotOfEntry("07  Pool closing"), 7, "slot from list entry")
+AssertEq(SlotState({text = ""}), "empty", "empty slot")
+AssertEq(SlotState({text = "hi", rate = 100, voice = "v"}), "draft", "draft slot")
+AssertEq(SlotState({text = "hi", rate = 100, voice = "v", file = "f", made = {text = "hi", rate = 100, voice = "v"}}),
+  "made", "made slot")
+AssertEq(SlotState({text = "hi!", rate = 100, voice = "v", file = "f", made = {text = "hi", rate = 100, voice = "v"}}),
+  "changed", "edited slot")
+AssertEq(SlotLabel({name = "", text = "The pool will close in fifteen minutes"}, 12), "The pool wil...", "label cut")
+
+--*** requests ***
+local r, e = BuildRequest({service = "Azure Speech", key = "", region = "eastus"}, "Hi", "en-US-GuyNeural", 100)
+AssertEq(r, nil, "no Azure key -> no request")
+Assert(e:find("Azure key"), "says what is missing")
+r = BuildRequest({service = "Azure Speech", key = " K1 ", region = "westus2"}, "Fish & chips", "en-GB-RyanNeural", 100)
+AssertEq(r.Url, "https://westus2.tts.speech.microsoft.com/cognitiveservices/v1", "Azure URL")
+AssertEq(r.Headers["Ocp-Apim-Subscription-Key"], "K1", "key trimmed")
+AssertEq(r.Headers["X-Microsoft-OutputFormat"], "riff-48khz-16bit-mono-pcm", "48 kHz WAV")
+AssertEq(r.Data, "<speak version='1.0' xml:lang='en-GB'><voice name='en-GB-RyanNeural'>Fish &amp; chips</voice></speak>",
+  "SSML, no prosody at 100%")
+r = BuildRequest({service = "Azure Speech", key = "K1", region = "eastus"}, "Hi", "en-US-GuyNeural", 90)
+Assert(r.Data:find("<prosody rate='%-10%%'>Hi</prosody>"), "speed 90% -> rate -10%")
+r = BuildRequest({service = "Google Cloud TTS", key = "a b", region = ""}, "Hi", "en-US-Neural2-J", 100)
+AssertEq(r.Url, "https://texttospeech.googleapis.com/v1/text:synthesize?key=a%20b", "Google URL, key encoded")
+local body = rapidjson.decode(r.Data)
+AssertEq(body.voice.name, "en-US-Neural2-J", "Google voice")
+AssertEq(body.voice.languageCode, "en-US", "Google language")
+AssertEq(body.audioConfig.audioEncoding, "LINEAR16", "Google WAV")
+AssertEq(body.audioConfig.sampleRateHertz, 48000, "Google 48 kHz")
+AssertEq(body.audioConfig.speakingRate, nil, "no speakingRate at 100%")
+body = rapidjson.decode(BuildRequest({service = "Google Cloud TTS", key = "k"}, "Hi", "en-US-Neural2-J", 125).Data)
+AssertEq(body.audioConfig.speakingRate, 1.25, "speakingRate 1.25")
+
+--*** edit a slot ***
+Mock.Press(Controls.MessageList, Controls.MessageList.Choices[2])
+AssertEq(Sel, 2, "list selects slot 2")
+Assert(Controls.SlotInfo.String:find("Message 2 of 5: empty"), "slot info")
+Mock.Press(Controls.MsgText, "  The pool closes\nin fifteen minutes. ")
+AssertEq(Bank[2].text, "The pool closes in fifteen minutes.", "text cleaned into the slot")
+AssertEq(Controls.MsgText.String, Bank[2].text, "editor shows the cleaned text")
+AssertEq(Controls.MessageList.Choices[2], "02  The pool closes in fif...  (not made)", "list shows draft")
+Mock.Press(Controls.MsgName, "Pool Closing")
+AssertEq(Controls.MessageList.Choices[2], "02  Pool Closing  (not made)", "list uses the name")
+Assert(Files["media/Audio/Announcements/messages.json"]:find("fifteen minutes"), "bank saved")
+AssertEq(Bank[2].voice, "en-US-AvaMultilingualNeural", "default voice stored")
+
+--*** make without a key ***
+Mock.http = nil
+Mock.Press(Controls.Make)
+AssertEq(Mock.http, nil, "no request without a key")
+AssertEq(StatusCode, 3, "status asks for setup")
+
+Mock.Press(Controls.APIKey, "AZKEY")
+Mock.Press(Controls.Region, "eastus")
+Assert(Files["media/Audio/Announcements/settings.json"]:find("AZKEY"), "settings saved for a reboot")
+
+--*** make ***
+Mock.Press(Controls.Make)
+Assert(Mock.http and Mock.http.Url:find("eastus.tts.speech.microsoft.com"), "Azure request sent")
+AssertEq(Mock.http.Method, "POST", "POST")
+Assert(Controls.Busy.Boolean, "busy while making")
+AssertEq(StatusCode, 5, "status: making")
+Reply(200, MakeWav(2))
+local f1 = Bank[2].file
+Assert(f1 and f1:match("^Msg02_%x+%.wav$"), "file name " .. tostring(f1))
+AssertEq(#Files["media/Audio/Announcements/" .. f1], #MakeWav(2), "WAV saved on the Core")
+AssertEq(Bank[2].secs, 2.0, "length stored")
+AssertEq(Controls.MessageList.Choices[2], "02  Pool Closing", "list: made")
+Assert(not Controls.Busy.Boolean, "not busy")
+Mock.Advance(0.6)
+AssertEq(Played, 1, "new message plays once")
 AssertEq(Player.root.String, "Audio/", "player root")
-AssertEq(Player.filename.String, "Announce/" .. file, "player filename")
-Mock.Advance(0.5)
-AssertEq(Played, 1, "play triggered")
-Mock.Advance(0.3)
-Assert(Controls.Playing.Boolean, "playing LED follows player")
+AssertEq(Player.filename.String, "Announcements/" .. f1, "player file")
+Assert(Controls.Status.String:find("Playing message 2"), "status playing")
+AssertEq(Controls.PlayMsg[2].Legend, "Pool Closing", "Play button named")
+Assert(not Controls.PlayMsg[2].IsDisabled, "Play button enabled")
+Assert(Controls.Storage.String:find("1 of 5 made"), "storage line")
 Player.playing.Boolean = false
-Mock.Advance(0.3)
-Assert(not Controls.Playing.Boolean, "playing LED off at end")
-AssertEq(Controls.Status.String, "Ready", "ready after playing")
-AssertEq(Requests, 0, "no network request, ever")
+Mock.Advance(1)
+AssertEq(Controls.Status.String, "Ready, 1 of 5 messages made", "ready after playing")
 
---*** same message again: cached ***
-Mock.Press(Controls.Announce)
-Assert(not Controls.Busy.Boolean, "cache hit is instant")
+--*** edit and remake replaces the file ***
+Mock.Press(Controls.Rate, 110)
+AssertEq(Controls.MessageList.Choices[2], "02  Pool Closing  (edited)", "speed change marks edited")
+Mock.Press(Controls.Make)
+Assert(Mock.http.Data:find("rate='%+10%%'"), "remake uses the new speed")
+Reply(200, MakeWav(3))
+local f2 = Bank[2].file
+Assert(f2 ~= f1, "new file name")
+AssertEq(Files["media/Audio/Announcements/" .. f1], nil, "old file deleted")
+Assert(Files["media/Audio/Announcements/" .. f2], "new file saved")
+
+--*** service errors ***
+Mock.Press(Controls.MsgText, "Lobby closes at nine.")
+Mock.Press(Controls.Make)
+Reply(401, "")
+AssertEq(StatusCode, 2, "401 -> fault")
+Assert(Controls.Status.String:find("check the API key"), "401 hint: " .. Controls.Status.String)
+AssertEq(Bank[2].file, f2, "failed make keeps the old clip")
+Mock.Press(Controls.Make)
+Reply(0, nil, "timeout")
+Assert(Controls.Status.String:find("No reply"), "no reply: " .. Controls.Status.String)
+Mock.Press(Controls.Make)
+Reply(429, '{"error":{"message":"quota"}}')
+Assert(Controls.Status.String:find("allowance") and Controls.Status.String:find("quota"), "429 hint")
+Mock.Press(Controls.Make)
+Reply(200, "<html>")
+Assert(Controls.Status.String:find("not a WAV"), "bad body")
+Assert(not Controls.Busy.Boolean, "not busy after errors")
+
+--*** Play page ***
+Mock.Advance(1)
+Played = 0
+Mock.Press(Controls.PlayMsg[1])
+AssertEq(StatusCode, 1, "empty slot will not play")
+Mock.Press(Controls.PlayMsg[2])
 Mock.Advance(0.5)
-AssertEq(Played, 2, "cache hit plays")
-Player.playing.Boolean = false
-Mock.Advance(0.5)
-
---*** Level drives player gain ***
-Mock.Press(Controls.Level, -12)
-AssertEq(Player.gain.Value, -12, "level -> player gain")
-
---*** prune to Cached Messages = 2 ***
-for _, msg in ipairs({"Hello.", "Hello, the lobby."}) do
-  Mock.Press(Controls.Message, msg)
-  Mock.Press(Controls.Announce)
-  Finish()
-  Mock.Advance(0.5)
-  Player.playing.Boolean = false
-  Mock.Advance(0.5)
-end
-AssertEq(Files["media/Audio/Announce/" .. file], nil, "oldest file pruned")
-AssertEq(#CacheIndex, 2, "two cached")
-Assert(Files["media/Audio/Announce/index.json"] ~= nil, "cache index saved")
-
---*** Stop cancels a build ***
-Mock.Press(Controls.Message, "The lobby will close. Hello.")
-Mock.Press(Controls.Announce)
-local before = Played
+AssertEq(Played, 1, "Play button plays the clip")
 Mock.Press(Controls.Stop)
-Assert(not Controls.Busy.Boolean, "stop clears busy")
-Mock.Advance(2)
-AssertEq(Played, before, "cancelled build does not play")
-AssertEq(Controls.Status.String, "Stopped", "stopped")
+Assert(not Controls.Playing.Boolean, "stopped")
 
---*** player that never starts ***
-Player.play.EventHandler = function() Played = Played + 1 end
-Mock.Press(Controls.Message, "Hello.")
-Mock.Press(Controls.Announce)
-Mock.Advance(4)
-AssertEq(StatusCode, 1, "player did not start -> warning")
+--*** Make Changed queue ***
+Mock.Press(Controls.MessageList, Controls.MessageList.Choices[4])
+Mock.Press(Controls.MsgText, "Fire drill at noon.")
+Mock.Press(Controls.MessageList, Controls.MessageList.Choices[5])
+Mock.Press(Controls.MsgText, "Have a great day.")
+Mock.Press(Controls.MakeChanged)
+Assert(Mock.http.Data:find("Lobby closes"), "slot 2 (edited) first")
+Reply(200, MakeWav(1))
+Assert(Mock.http.Data:find("Fire drill"), "then slot 4")
+Reply(200, MakeWav(1))
+Assert(Mock.http.Data:find("great day"), "then slot 5")
+Played = 0
+Reply(200, MakeWav(1))
+Mock.Advance(0.5)
+AssertEq(Played, 1, "selected slot plays when the queue finishes")
+AssertEq(Controls.MessageList.Choices[4], "04  Fire drill at noon.", "slot 4 made")
+Mock.http = nil
+Mock.Press(Controls.MakeChanged)
+AssertEq(Mock.http, nil, "nothing left to make")
+Assert(Controls.Status.String:find("up to date"), "says so")
 
---*** Clear Cache ***
-Mock.Press(Controls.ClearCache)
-AssertEq(#CacheIndex, 0, "cache cleared")
-local left = 0
-for p in pairs(Files) do
-  if p:find("^media/Audio/Announce/A_") then left = left + 1 end
-end
-AssertEq(left, 0, "cached files removed")
-RemoveTinyLib(TMP)
+--*** Stop clears the queue ***
+Mock.Press(Controls.MsgText, "Have a great evening.")
+Mock.Press(Controls.MessageList, Controls.MessageList.Choices[4])
+Mock.Press(Controls.MsgText, "Fire drill at one.")
+Mock.Press(Controls.MakeChanged)
+Mock.Press(Controls.Stop)
+AssertEq(#MakeQueue, 0, "queue cleared")
+Assert(Controls.Status.String:find("still being made"), "in-flight make reported")
+Reply(200, MakeWav(1))
+AssertEq(SlotState(Bank[4]), "made", "the make already sent still lands")
+AssertEq(SlotState(Bank[5]), "changed", "slot 5 was not made after Stop")
+
+--*** Delete ***
+Mock.Press(Controls.MessageList, Controls.MessageList.Choices[2])
+local f3 = Bank[2].file
+Mock.Press(Controls.Delete)
+AssertEq(StatusCode, 1, "first press arms")
+Assert(Files["media/Audio/Announcements/" .. f3], "not deleted yet")
+Mock.Advance(5)
+AssertEq(DeleteArmed, nil, "arm times out")
+Mock.Press(Controls.Delete)
+Mock.Press(Controls.Delete)
+AssertEq(Files["media/Audio/Announcements/" .. f3], nil, "file deleted")
+AssertEq(SlotState(Bank[2]), "empty", "slot empty")
+AssertEq(Controls.MsgText.String, "", "editor cleared")
+AssertEq(Controls.PlayMsg[2].Legend, "2", "button reset")
+Assert(Controls.PlayMsg[2].IsDisabled, "button disabled")
+Assert(Controls.Status.String:find("deleted"), "status deleted")
+
+--*** restart keeps everything ***
+local made4 = Bank[4].file
+Controls.APIKey.String = ""
+Controls.Region.String = ""
+Controls.Service.String = ""
+Mock.LoadScript("../Announcer.qplug")
+AssertEq(Controls.APIKey.String, "AZKEY", "key restored from settings.json")
+AssertEq(Controls.Region.String, "eastus", "region restored")
+AssertEq(Bank[4].file, made4, "made clip restored")
+AssertEq(Bank[4].text, "Fire drill at one.", "edited text restored")
+AssertEq(Controls.MessageList.Choices[5], "05  Have a great evening.  (edited)", "states restored")
+AssertEq(Controls.Status.String, "Ready, 2 of 5 messages made", "ready after restart")
+
+--*** Load Voices (Azure) ***
+Mock.Press(Controls.LoadVoices)
+Assert(Mock.http.Url:find("voices/list"), "voice list request")
+AssertEq(Mock.http.Headers["Ocp-Apim-Subscription-Key"], "AZKEY", "voice list uses the key")
+Reply(200, '[{"ShortName":"en-US-AvaMultilingualNeural","LocalName":"Ava","Locale":"en-US","Gender":"Female"},'
+  .. '{"ShortName":"fr-FR-DeniseNeural","LocalName":"Denise","Locale":"fr-FR","Gender":"Female"},'
+  .. '{"ShortName":"es-MX-JorgeNeural","LocalName":"Jorge","Locale":"es-MX","Gender":"Male"}]')
+AssertEq(#Controls.Voice.Choices, 2, "filtered to en and es")
+AssertEq(Controls.Voice.Choices[1], "Ava Multilingual (en-US, Female)", "voice label")
+Assert(Controls.Status.String:find("2 voices"), "status voices")
+Mock.Press(Controls.LoadVoices)
+Reply(401, "")
+Assert(Controls.Status.String:find("Load Voices failed") and Controls.Status.String:find("API key"), "bad key")
+
+--*** Google ***
+Mock.Press(Controls.Service, "Google Cloud TTS")
+AssertEq(Controls.Voice.Choices[1], "Aoede (US, female, Chirp 3 HD)", "Google voices")
+Mock.Press(Controls.APIKey, "GKEY")
+Mock.Press(Controls.MessageList, Controls.MessageList.Choices[1])
+Mock.Press(Controls.MsgText, "Welcome.")
+Mock.Press(Controls.Make)
+Assert(Mock.http.Url:find("texttospeech.googleapis.com") and Mock.http.Url:find("key=GKEY"), "Google request")
+AssertEq(rapidjson.decode(Mock.http.Data).voice.name, "en-US-Chirp3-HD-Aoede", "Google default voice")
+Reply(200, '{"audioContent":"' .. B64(MakeWav(1)) .. '"}')
+Assert(Bank[1].file and Files["media/Audio/Announcements/" .. Bank[1].file], "Google clip saved")
+AssertEq(Bank[1].secs, 1.0, "Google clip length")
+Mock.Press(Controls.MessageList, Controls.MessageList.Choices[4])
+Mock.Press(Controls.Make)
+AssertEq(rapidjson.decode(Mock.http.Data).voice.name, "en-US-Chirp3-HD-Aoede", "Azure voice swapped for Google's")
+Reply(200, '{"nothing":1}')
+Assert(Controls.Status.String:find("no audio"), "Google reply without audio")
+Mock.Press(Controls.LoadVoices)
+Reply(200, '{"voices":[{"name":"en-US-Chirp3-HD-Kore","ssmlGender":"FEMALE"},{"name":"de-DE-Neural2-A"}]}')
+AssertEq(#Controls.Voice.Choices, 1, "Google list filtered")
+AssertEq(Controls.Voice.Choices[1], "Chirp3-HD-Kore (en-US, female)", "Google label")
+
+Done()

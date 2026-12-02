@@ -1,64 +1,61 @@
-# Vivo~Announcer 0.8.0.0
+# Vivo~Announcer 1.0.0.0
 
 > Working on this project? Read [HANDOFF.md](HANDOFF.md) first.
 
-A Q-SYS plugin for text-to-speech announcements that runs **entirely on the Core**: no internet, no server, no paid service. You type a message, pick a voice and press **Announce**. The Core builds the speech from a natural voice stored in its own media, saves it in `media/Audio/Announce/` and plays it on an Audio Player.
+A Q-SYS plugin that holds a bank of up to **50 announcements**. You type each message once and press **MAKE**. The Core sends the text to a neural voice service on the internet, saves the returned WAV on the Core in `media/Audio/Announcements/`, and plays it once so you can hear it. After that the message is an ordinary WAV and plays with no internet. **DELETE** removes a message and frees its space.
 
-## How it sounds natural
+Voice services. Both have a free monthly allowance; check each provider's current terms:
 
-Natural Voice v2 is phone-level unit selection over a corpus read by the Kokoro neural voice.
-
-- **Known words and phrases play as recorded.** The library stores every sound (phoneme) Kokoro spoke, and sounds that were spoken next to each other join for free. Whole words and sentences that the corpus has therefore come out in one piece.
-- **Any other word is built sound by sound**, from its pronunciation. This includes names the corpus never had. Pronunciations come from a dictionary of about 150,000 words made with Kokoro's own pronouncer, plus rules for endings (`-s`, `-ed`, `-ing`...) and compound words (`lockdown` = `lock` + `down`).
-- **Joins land in the middle of a sound**, where speech is steady, and are lined up with the voice's pitch cycle before the crossfade.
-- **About 30 hours of speech fit in 1.45 GB.** The recordings are stored compressed (VQA1: 4-bit adaptive prediction at 24 kHz, 3.5:1, about 35 dB signal-to-noise) and decoded to 16-bit on the Core. The space holds announcement sentences plus about 12,000 everyday words, each recorded twice inside short sentences so they keep natural rhythm and pitch.
-- **One melody for the whole message (0.8).** A small neural network runs on the Core. It is distilled from Kokoro (`neural/`) and stored as `prosody.lua` in the library folder. It predicts how long each sound lasts and where the pitch goes, the way Kokoro would say the message. The search picks recordings that fit that melody, and PSOLA gently moves each piece's pitch onto it. Pieces from different sentences then sound like one sentence. In tests against Kokoro reading live, the pitch error drops from 2.7 to 1.75 semitones. It adds about 0.6 s of work per message on a Core.
-- **Numbers, times and symbols** are read as words: `10:30am`, `3rd`, `1,250`, `50%`, `&`.
-- Status names any word that had to be **sounded out** from parts or **spelled out**. Fix those on the Setup page.
-
-## Setup page
-
-| Control | What it does | Default |
+| Service | Free allowance | What you need |
 |---|---|---|
-| Comma pause ms | Silence at a comma | 200 |
-| Sentence pause ms | Silence at `.` `!` `?` `;` `:` | 380 |
-| Join smoothing ms | Crossfade length at each join (0 = hard cut) | 7 |
-| Melody correction | How far PSOLA moves each piece's pitch onto the predicted melody (0 = recordings untouched, but still chosen to fit the melody) | 80 % |
-| Pronunciations | One per line: `word = sounds like words`, for example `Ruiz = roo ease` or `Xochitl = so cheat`. Experts can give phonemes between slashes. | empty |
-| Rescan Libraries / Clear Cache | Reload voices / delete cached messages | |
+| **Azure Speech** (default) | Free F0 tier: 500,000 characters a month of neural voices | An Azure account, then create a Speech resource on the Free F0 tier. You get a **key** and a **region** (e.g. `eastus`). |
+| **Google Cloud Text-to-Speech** | A monthly free allowance per voice type | A Google Cloud project with billing turned on and the Text-to-Speech API enabled, plus an API key. |
 
-**Rate** (Announce page) changes the speed of the speech and of the pauses.
+Fifty messages of 200 words come to about 60,000 characters, well inside either allowance. Re-making messages uses more of it, but only when you press MAKE.
+
+## Pages
+
+**Messages**
+- The list on the left shows every slot, with tags `(not made)` and `(edited)` where they apply.
+- Pick a slot, then give it an optional **Button name**, type the **Message**, and pick a **Voice** and a **Speed**.
+- **MAKE** creates the clip and plays it once.
+- **PLAY** plays the slot's clip again. **STOP** stops playback and clears any waiting makes.
+- **DELETE** removes the slot's clip and text. Press it twice within 4 seconds.
+- **Level** sets the player gain.
+- The storage line shows how many messages are made and how many MB they use.
+
+**Play**
+- One button per made message, labelled with its name. These are what you put on a UCI.
+- **Stop** stops playback.
+- The buttons have control pins, so control logic can fire them.
+
+**Setup**
+- **Voice service**, **API key**, and **Azure region**.
+- **Load Voices** fetches the service's full voice list (filtered by the Voice Languages property) and checks the key.
+- **Make Changed** makes every message that is new or edited, for example after you switch voice service.
+- **Audio Player Code Name** appears only for the Named Component player.
+
+Setup values typed in Designer are saved with the design. Values changed at run time are also saved in `media/Audio/Announcements/settings.json` and come back after a reboot.
 
 ## Properties
 
 | Property | Choices | Default |
 |---|---|---|
 | Audio Player | Built-in (embedded 1-track player wired to the **Audio Output** pin), Named Component | Built-in |
-| Max Message Length | 50 to 2000 characters | 500 |
-| Cached Messages | 2 to 200 | 50 |
+| Message Slots | 2 to 50 | 50 |
+| Max Message Length | 50 to 3000 characters | 1500 (about 200 words) |
+| Voice Languages | Language codes for Load Voices, e.g. `en,es` | `en,es` |
 | Debug Print | Yes / No | No |
 
-Every message is cached by voice, rate, text and Setup values, so a repeated message plays at once.
+## Core requirements
 
-## Put the voice on the Core
-
-1. Core media space is limited, so first delete any older library folder (`WordLib/kokoro_heart_v2`, `WordLib/kokoro_heart`) in Core Manager.
-2. Download every file of the latest `voice-kokoro_heart_v3-*` release of this repo, for example with `gh release download voice-kokoro_heart_v3-2026-12-01 --repo pcmims14/vivo-announcer`.
-3. In Core Manager, go to **Files > Audio** and create the folder `WordLib/kokoro_heart_v3`. Upload all six files into it: `voice.vqa`, `units.bin`, `di.bin`, `wo.bin`, `dict.txt` and `index.json`. (`SHA256SUMS.txt` is only for checking the download.)
-4. Also upload `prosody.lua` (from the same release) into that folder. It is the neural prosody model. Without it the voice still works, but sounds like 0.7.
-5. Press **Rescan Libraries** (Setup page) or redeploy, then press **Clear Cache**.
-
-Each folder under `WordLib` becomes one Voice. 0.6 libraries (`kokoro_heart_v2`, uncompressed `voice.wav`) still work; libraries from 0.5 and earlier (word-based) are skipped.
-
-## Build a voice
-
-Use `unitvoice/build_phonevoice.py`, or `unitvoice/run_mac.sh` on a Mac (about 2 hours on an M2). It needs Python 3.12 with Kokoro, and a C compiler for the VQA encoder (`unitvoice/vqa/`). To add site-specific sentences, put them one per line in a text file and pass it with `--extra my_sentences.txt`. Real announcements for the client give the largest gain, because whole matching sentences then play exactly as Kokoro spoke them.
+- While you MAKE messages, the Core needs a **gateway, DNS and internet access**, because it calls the service over HTTPS.
+- Playback needs none of that.
+- Clips are 48 kHz 16-bit mono WAV, about 1 MB per 10 seconds of speech.
+- Each slot's text, voice, speed, length and file name are kept in `media/Audio/Announcements/messages.json`.
 
 ## Files
 
 - `Announcer.qplug`: the plugin.
-- `unitvoice/`: the voice library builder (`build_phonevoice.py`, `corpus.py`, `run_mac.sh`) and the VQA1 codec (`vqa/vqa_enc.c` encoder, `vqa/vqa.py` reference decoder).
-- `neural/`: the prosody network (Kokoro teacher data `gen_prosody.py`, `train_prosody.py`, `export_prosody.py` writes `prosody.lua`, `eval_*`/`render_eval.sh` score the plugin against Kokoro).
-- `tools/core_speedtest.lua`: measures a Core's Lua speed.
-- `tests/`: offline tests (`fixtures/vqa_sample.vqa` checks the plugin's decoder bit for bit against the reference). Run them with `py <qsys-kit>/tools/run_test.py tests/Announcer_test.lua tests/Announcer_named_test.lua tests/Announcer_natural_test.lua`.
-- `samples/`: listening samples.
+- `tests/`: offline tests. Run them with `py <qsys-kit>/tools/run_test.py tests/Announcer_test.lua tests/Announcer_named_test.lua`.
+- `unitvoice/`, `neural/`, `samples/`, `tools/core_speedtest.lua`: the superseded on-Core voice (0.4 to 0.8), kept for history. 0.8.0.0 is the last version with it (git tag `v0.8.0.0`).
