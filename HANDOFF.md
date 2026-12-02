@@ -33,7 +33,14 @@
 - `tests/Announcer_named_test.lua`: 9 checks.
 - QSC's evaluator passes at default, max, Named player, and 2 slots. (On the Mac, run `lua evaluateDesignTime.lua` from the kit's vendor folder with Homebrew Lua; qcheck's lua53.exe can't run there.)
 
-**Not yet proven on a Core. Test these first:**
+**On Pierce's home Core (2026-12-02, Windows session): 1.0.0.0 WORKS.**
+- Setup used: an Azure Speech resource on the Free F0 tier, region `eastus`, made under Pierce's own Azure subscription.
+- The first Load Voices failed with "Could not resolve host: eastus.tts.speech.microsoft.com". The Core sat on the Netgear's Q-SYS AV-profile VLAN, which had no route or DNS to the internet.
+- Pierce fixed it by giving the Core internet access (suggested: LAN B on a normal internet-connected network with DHCP/DNS, LAN A staying on the AV VLAN). He then reported "that works".
+- **Site note for the README / commissioning:** the AV VLAN usually has no internet. Make messages with LAN B patched to an internet port (or the AV VLAN routed), and unplug it afterwards; playback needs no internet.
+- The original list below was written before the Core test. Pierce's "that works" was not checked item by item, so confirm with him before marking any one of them done.
+
+**Not yet proven on a Core (written before the test above):**
 1. `HttpClient.Upload` returns Azure's **binary** WAV intact. If the saved files are broken or the status says "Reply was not a WAV file", switch the Service to Google, whose reply is base64 text.
 2. `io.open(..., "wb")` of a 1-8 MB string into `media/Audio/Announcements/` works, along with `dir.create` of that folder.
 3. Runtime `Legend` / `IsDisabled` on the Play buttons, and the `ListBox` style, render on a UCI.
