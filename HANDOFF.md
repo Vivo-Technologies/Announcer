@@ -51,6 +51,33 @@ Comma pause ms (200), Sentence pause ms (380), Join smoothing ms (7), Pronunciat
 
 **Not yet proven on a Core (0.6/0.7):** loading `units.bin` (~25 MB string) into Lua memory; `dict.txt` binary search speed; Lua decode speed of VQA1; how long a build takes in real time (number of timer events x the Core's timer granularity - the printed "Speech built in" line answers this).
 
+## Core speed test results (home Core, 2026-12-02, `tools/core_speedtest.lua` 1.0)
+
+Pierce ran 1.0 on his home Core ("Save to Core & Run"). Raw lines:
+
+```
+ST env Lua 5.3 load=true sethook=true clock=true pack=true mem=174kB
+ST timer CallAfter(0): 0.027 ms per event (200 events)
+ST timer CallAfter(0.001): 1.067 ms per event (200 events)
+ST compile: 263726 bytes of Lua in 66.0 ms (generation 44.7 ms)
+ST kernel event = 76829 Lua instructions (2.00 per MAC)
+ST kernel x2: 3.043 ms busy per event, 79.2 ns per MAC, 12.6 M MAC/s busy, 12.4 M MAC/s through timers (duty 98%)
+ST table matvec: 64912 instr per event, 2.291 ms busy per event, 179.0 ns per MAC
+Max execution limits exceeded
+```
+
+**What they show:**
+- **Lua speed:** about **25 M Lua instructions/s** (77k in 3.04 ms). Generated straight-line code reaches **12.6 M MAC/s**. A plain table matvec is 2.3x slower.
+- **Timer overhead:** `CallAfter(0)` costs about 0.03 ms, so chained events keep 98% duty. `load()` works, and compiles 264 KB of generated Lua in 66 ms.
+- **Execution limit:** step 5 ran 20,000 `math.sin` calls (about 140k instructions, about 5-6 ms) in one event, and the Core killed the script with **"Max execution limits exceeded"**.
+  - The limit therefore sits between **77k** (ran fine, repeatedly) and **about 140k** instructions per event.
+  - It's still unknown whether the limit counts instructions or time. Keep every event at 80k or below.
+  - 1.1 chunks the maths step (2,000 calls per event) and the memory fill (5,000 per event); the heaviest event offline is now 77k. The math and memory results still need a 1.1 run on the Core.
+- **Neural vocoder: not viable.** 12.6 M MAC/s is about **500 MAC per output sample** at 24 kHz in real time.
+  - Even LPCNet-class vocoders need about 10^5 MAC per sample, so the Core would run about 200x slower than real time: minutes for a 5 s announcement. Kokoro is far beyond that.
+- **Small prosody network: viable.** A small model that predicts pitch and duration per phoneme costs about 10^5 MAC per phoneme, so a 50-phoneme message is about 0.4 s.
+  - That could drive the PSOLA step (plan step 2) with a learned pitch contour instead of a rule.
+
 ## Next steps: the refinement plan (agreed with Pierce, 2026-12-02)
 
 **Where it stands:** 0.7.0.0 with `kokoro_heart_v3` is uploaded and running on Pierce's home Core. Pierce: "it is a lot better but still pretty choppy". He asked how to get to the "this sounds actually good" range, and whether the system can build a sentence, judge how natural it sounds and keep processing until it sounds good.

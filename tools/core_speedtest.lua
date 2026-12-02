@@ -1,4 +1,4 @@
--- Vivo~Announcer Core speed test 1.0
+-- Vivo~Announcer Core speed test 1.1
 -- Measures how much Lua maths the Core can do, to size the neural voice.
 -- How to run: add a Control Script component to an empty design, paste this
 -- whole file into it, Save to Core & Run (NOT Emulate), open the script's
@@ -144,22 +144,30 @@ table.insert(Steps, function()
 end)
 
 -- 5. Maths library + memory -------------------------------------------------
+-- 2,000 calls per event (~14k instructions). 1.0 ran 20,000 sin calls (~140k instructions) in one event,
+-- and the Core stopped the script with "Max execution limits exceeded" (2026-12-02).
 table.insert(Steps, function()
-  local a, s = Now(), 0
-  for i = 1, 20000 do s = s + math.sin(i * 0.001) end
-  local tsin = (Now() - a) * 1e9 / 20000
-  a = Now()
-  for i = 1, 20000 do s = s + math.exp(-i * 0.0001) end
-  local texp = (Now() - a) * 1e9 / 20000
-  Out("math: sin %.0f ns, exp %.0f ns", tsin, texp)
-  NextStep()
+  local s, n, tsin, texp = 0, 0, 0, 0
+  local function ev()
+    local a = Now()
+    for i = 1, 2000 do s = s + math.sin(i * 0.001) end
+    tsin = tsin + (Now() - a)
+    a = Now()
+    for i = 1, 2000 do s = s + math.exp(-i * 0.0001) end
+    texp = texp + (Now() - a)
+    n = n + 1
+    if n < 10 then Timer.CallAfter(ev, 0) return end
+    Out("math: sin %.0f ns, exp %.0f ns", tsin * 1e9 / 20000, texp * 1e9 / 20000)
+    NextStep()
+  end
+  Timer.CallAfter(ev, 0)
 end)
 table.insert(Steps, function()
   local big = {}
   local m0 = collectgarbage("count")
   local i = 0
   local function fill()
-    for k = 1, 20000 do i = i + 1; big[i] = i * 0.5 end
+    for k = 1, 5000 do i = i + 1; big[i] = i * 0.5 end  -- ~6 instructions each: 20,000 was ~120k per event
     if i < 2000000 then Timer.CallAfter(fill, 0) return end
     Out("memory: 2M numbers = %.1f MB of Lua heap (total heap %.1f MB)",
       (collectgarbage("count") - m0) / 1024, collectgarbage("count") / 1024)
