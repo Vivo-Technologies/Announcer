@@ -193,24 +193,34 @@ end
 
 -- run exactly one due timer callback (the plugin chains CallAfter(f, 0), which Mock.Advance would run all at once)
 function MockStepOne()
+  -- timer fields differ between qsys-kit versions: running/due/once/period (Mac) or _running/_due/_once/_period (PC)
+  local function F(t, k)
+    local v = rawget(t, k)
+    if v == nil then v = rawget(t, "_" .. k) end
+    return v
+  end
+  local function S(t, k, v)
+    if rawget(t, "_" .. k) ~= nil then rawset(t, "_" .. k, v) else rawset(t, k, v) end
+  end
   local nextT
   for j = #Mock.timers, 1, -1 do
     local t = Mock.timers[j]
-    if not t.running then
+    if not F(t, "running") then
       table.remove(Mock.timers, j)
-    elseif not nextT or t.due <= nextT.due then
+    elseif not nextT or F(t, "due") <= F(nextT, "due") then
       nextT = t
     end
   end
   if not nextT then
     return false
   end
-  Mock.clock = math.max(Mock.clock, nextT.due)
-  if nextT.once then
-    nextT.running = false
-    nextT.once()
+  Mock.clock = math.max(Mock.clock, F(nextT, "due"))
+  local once = F(nextT, "once")
+  if once then
+    S(nextT, "running", false)
+    once()
   else
-    nextT.due = nextT.due + math.max(nextT.period, 0.001)
+    S(nextT, "due", F(nextT, "due") + math.max(F(nextT, "period") or 0, 0.001))
     if nextT.EventHandler then
       nextT.EventHandler(nextT)
     end
