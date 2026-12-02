@@ -14,6 +14,7 @@ Controls.Rate.Value = 100
 Controls.CommaPause.Value = 200  -- Designer DefaultValues (the mock starts at 0)
 Controls.SentencePause.Value = 380
 Controls.Smoothing.Value = 7
+Controls.Melody.Value = 80
 Mock.LoadScript("../Announcer.qplug")
 
 local props = {["Audio Player"] = {Value = "Named Component"}}

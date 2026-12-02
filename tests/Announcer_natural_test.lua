@@ -16,6 +16,7 @@ Controls.Rate.Value = 100
 Controls.CommaPause.Value = 200
 Controls.SentencePause.Value = 380
 Controls.Smoothing.Value = 7
+Controls.Melody.Value = 80
 Mock.LoadScript("../Announcer.qplug")
 AssertEq(StatusCode, 3, "no voice library yet")
 dofile("nv_tinylib.lua")
@@ -204,7 +205,7 @@ do
     if done then break end
     local n = 0
     debug.sethook(function() n = n + 1 end, "", 1)
-    Mock.Advance(0.001)  -- one timer callback
+    MockStepOne()  -- one timer callback
     debug.sethook()
     if n > maxTick then maxTick = n end
   end
@@ -268,6 +269,105 @@ do
 end
 
 --*** the same builds from a compressed library ***
+--*** Prosody network: the plugin's Lua against PyTorch (fixtures from neural/make_test_fixture.py) ***
+do
+  local f = io.open("fixtures/prosody_tiny.lua", "rb")
+  local src = f:read("a")
+  f:close()
+  local st = PrLoadBegin(src)
+  local ok
+  repeat
+    ok = PrLoadStep(st)
+  until ok ~= false
+  Assert(ok == true and st.model ~= nil, "tiny prosody model compiles chunk by chunk")
+  local E = dofile("fixtures/prosody_tiny_expected.lua")
+  local job = PrRunBegin(st.model, E.ids, E.nlen)
+  local heavy, done = 0, false
+  for _ = 1, 1000 do
+    local n = 0
+    debug.sethook(function() n = n + 1 end, "", 1)
+    done = PrStep(job)
+    debug.sethook()
+    heavy = math.max(heavy, n)
+    if done then
+      break
+    end
+  end
+  Assert(done, "prosody network finishes")
+  local worst = 0
+  for t = 1, #E.ids do
+    for k = 1, #E.out[t] do
+      worst = math.max(worst, math.abs(job.out[t][k] - E.out[t][k]))
+    end
+  end
+  Assert(worst < 1e-3, "prosody network matches PyTorch (worst difference " .. worst .. ")")
+  Assert(heavy < 60000, "prosody step stays small (" .. heavy .. ")")
+
+  -- PSOLA on a synthetic 200 Hz voice: no change when on target, higher pitch when asked
+  local sr, n = 24000, 12000
+  local x = {}
+  for i = 1, n do
+    local t = (i - 1) / sr
+    local v = 0
+    for h = 1, 8 do
+      v = v + math.sin(2 * math.pi * 200 * h * t + h) / h
+    end
+    x[i] = 8000 * v
+  end
+  local f0b = math.floor(12 * math.log(200 / 50, 2) + 0.5) + 1
+  local function Psola(shift)
+    local tg = 12 * math.log(200 / 50, 2) + shift
+    local ps = NvPsBegin(x, n, sr, {{c = 1000, v = true, f0 = f0b, tgt = tg}, {c = 6000, v = true, f0 = f0b, tgt = tg},
+      {c = 11000, v = true, f0 = f0b, tgt = tg}})
+    local h = 0
+    for _ = 1, 1000 do
+      local c = 0
+      debug.sethook(function() c = c + 1 end, "", 1)
+      local fin = NvPsStep(ps)
+      debug.sethook()
+      h = math.max(h, c)
+      if fin or ps.phase == "done" then
+        break
+      end
+    end
+    local cross = 0
+    for i = 3001, 9000 do  -- upward zero crossings of the fundamental-dominated wave
+      if (ps.y[i - 1] or 0) < 0 and (ps.y[i] or 0) >= 0 then
+        cross = cross + 1
+      end
+    end
+    return ps.y, cross, h
+  end
+  local y0 = Psola(0)
+  Assert(y0 == x, "PSOLA leaves an on-target stretch untouched")
+  local _, c2, h2 = Psola(3)
+  local _, c0 = Psola(0.05)
+  Assert(c2 > c0 * 1.1 and c2 < c0 * 1.25, "PSOLA raises the pitch (" .. c0 .. " -> " .. c2 .. " crossings)")
+  Assert(h2 < 60000, "PSOLA step stays small (" .. h2 .. ")")
+
+  -- Rate now changes the speed of the speech itself (PSOLA), not only the pauses
+  local function SpeechLen(w)
+    local n = 0
+    for i = 45, #w - 1, 2 do
+      if math.abs(string.unpack("<i2", w, i)) > 300 then
+        n = n + 1
+      end
+    end
+    return n
+  end
+  local w100, w60, w150 = Build("The lobby will close.", 100), Build("The lobby will close.", 60),
+    Build("The lobby will close.", 150)
+  local l100, l60, l150 = SpeechLen(w100), SpeechLen(w60), SpeechLen(w150)
+  Assert(l60 > l100 * 1.3 and l150 < l100 * 0.8, "Rate stretches and squeezes the speech (" .. l60 .. " / " .. l100 ..
+    " / " .. l150 .. " loud samples)")
+
+  -- a whole build with the prosody model switched on
+  lib.pr = st.model
+  local w = Build("The lobby will close? The pool will open.")
+  Assert(w ~= nil and #w > 1000, "build with the prosody model and PSOLA")
+  lib.pr = nil
+end
+
 RemoveTinyLib(TMP)
 j, units, di, wo = MakeTinyLib(TMP, "vqa1")
 lib = NvMakeLib(TMP, j, units, di, wo)
@@ -312,23 +412,39 @@ if NV_ROOT then
   AssertEq(StatusCode, 0, "real library found")
   local L = PhoneLibs[NV_NAME]
   local heaviest = 0
+  for _ = 1, 1000 do  -- prosody.lua, if the library has one, compiles one chunk per timer event
+    local n = 0
+    debug.sethook(function() n = n + 1 end, "", 1)
+    local more = MockStepOne()
+    debug.sethook()
+    heaviest = math.max(heaviest, n)
+    if not more then
+      break
+    end
+  end
+  Mock.realprint(string.format("Prosody model: %s (heaviest load event %d instructions)",
+    L.pr and "ready" or "none", heaviest))
   for k, msg in ipairs(NV_MESSAGES) do
     local res, nt
     ReqId = ReqId + 1
     local id = ReqId
     local n = 0
     local ticks = 0
+    local h0 = heaviest
+    heaviest = 0
+    local total = 0
     debug.sethook(function() n = n + 1 end, "", 1)
     NvBuildAsync(L, msg, 100, id, function(w, e) res = w; nt = e end)
     debug.sethook()
     heaviest = math.max(heaviest, n)
-    for _ = 1, 20000 do
+    for _ = 1, 200000 do
       if res or nt then break end
       n = 0
       debug.sethook(function() n = n + 1 end, "", 1)
-      Mock.Advance(0.001)  -- one timer callback
+      MockStepOne()  -- one timer callback
       debug.sethook()
       ticks = ticks + 1
+      total = total + n
       heaviest = math.max(heaviest, n)
     end
     Assert(res ~= nil, "built: " .. msg .. (type(nt) == "string" and (" - " .. nt) or ""))
@@ -336,8 +452,9 @@ if NV_ROOT then
       local f = io.open(NV_OUT .. "/natural_" .. k .. ".wav", "wb")
       f:write(res)
       f:close()
-      Mock.realprint(string.format("natural_%d.wav  %.1f s  %d ticks  spelled: %s  sounded out: %s | %s", k,
-        (#res - 44) / 2 / L.rate, ticks, table.concat(nt.spelled, ","), table.concat(nt.guessed, ","), msg))
+      -- Core estimate: 25 M Lua instructions/s and 0.03 ms per CallAfter(0) (home Core speed test, 2026-12-02)
+      Mock.realprint(string.format("natural_%d.wav  %.1f s  %d ticks  max %dk  Core ~%.1f s  spelled: %s  sounded out: %s | %s", k,
+        (#res - 44) / 2 / L.rate, ticks, heaviest // 1000, total / 25e6 + ticks * 3e-5, table.concat(nt.spelled, ","), table.concat(nt.guessed, ","), msg))
     end
   end
   Mock.realprint("Natural Voice: heaviest timer event (real library) = " .. heaviest .. " Lua instructions")

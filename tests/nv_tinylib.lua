@@ -190,3 +190,30 @@ function VqaEncode(x, rate)
   end
   return string.pack("<c4I4I8I2I2I4", "VQA1", rate, #x, FRAME, FB, 0) .. table.concat(out)
 end
+
+-- run exactly one due timer callback (the plugin chains CallAfter(f, 0), which Mock.Advance would run all at once)
+function MockStepOne()
+  local nextT
+  for j = #Mock.timers, 1, -1 do
+    local t = Mock.timers[j]
+    if not t.running then
+      table.remove(Mock.timers, j)
+    elseif not nextT or t.due <= nextT.due then
+      nextT = t
+    end
+  end
+  if not nextT then
+    return false
+  end
+  Mock.clock = math.max(Mock.clock, nextT.due)
+  if nextT.once then
+    nextT.running = false
+    nextT.once()
+  else
+    nextT.due = nextT.due + math.max(nextT.period, 0.001)
+    if nextT.EventHandler then
+      nextT.EventHandler(nextT)
+    end
+  end
+  return true
+end

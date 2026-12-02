@@ -1,10 +1,10 @@
 # Hand-off: Vivo~Announcer
 
-Read this first. State as of 2026-12-01 (0.7.0.0), written by the Claude session on Pierce's Mac. The Windows PC session tests on Pierce's home Core.
+Read this first. State as of 2026-12-02 (0.8.0.0), written by the Claude session on Pierce's Mac. The Windows PC session tests on Pierce's home Core.
 
 ## What this is
 
-**Vivo~Announcer** is a Q-SYS plugin (`Announcer.qplug`, **0.7.0.0**). Someone types a message on a touch panel, presses **Announce**, and the Core speaks it through an Audio Player.
+**Vivo~Announcer** is a Q-SYS plugin (`Announcer.qplug`, **0.8.0.0**). Someone types a message on a touch panel, presses **Announce**, and the Core speaks it through an Audio Player.
 
 Hard requirements from Pierce:
 - Runs **on the Q-SYS Core itself**: **no internet**, **no server or PC at the client site**.
@@ -33,8 +33,40 @@ Hard requirements from Pierce:
 4. The WAV goes to `media/Audio/Announce/A_<hash>.wav` (cache key: voice, rate, text, Setup values) and plays. One line is printed per build: `Speech built in X s (N timer events, Y s of audio)`.
 - **Work limit**: every timer event stays well under ~85k Lua instructions (the Core watchdog failed at ~255k in another plugin). Measured on the full library: words <= 14k, search step <= 43k (`NvStepsPerTick = 1`), render <= ~40k (`NvFramesPerTick = 2`, one VQA frame = 19k).
 
+## 0.8: a neural prosody model on the Core (2026-12-02)
+
+**Why:** 0.7 joins 3-5 times a second, and every piece keeps the pitch and pace of the sentence it was recorded in. The message is a patchwork of melodies; that is the "choppy" sound. The seams themselves measured as smooth as Kokoro.
+
+**Why not a neural voice on the Core:** the Core does about 12.6 M multiply-adds/s in Lua, roughly 500 per output sample in real time. Neural vocoders need about 10^5 per sample, so audio generation stays with the recordings. A small network that plans timing and pitch per phoneme costs about 10^5 per phoneme, which fits.
+
+**How 0.8 works:**
+1. `neural/gen_prosody.py` runs only Kokoro's text and prosody part (no audio decoder) over 75,150 texts. These are corpus sentences, two-sentence messages, questions and exclamations. It records Kokoro's duration per token and pitch (F0) curve.
+2. `neural/train_prosody.py` trains **ProsodyNet**. Input: Kokoro's phoneme tokens plus log length. Layers: an input conv, 5 dilated residual convs and a bidirectional GRU. Output per token: duration, pitch at 4 points, voicing at 4 points, energy. The small model has ch 64, GRU 32, ~95k parameters and 1.36 MB of Lua. On held-out texts, durations are within 6.7% and pitch within 0.80 semitones of Kokoro. The medium model (ch 96) reached 0.71 semitones, but in the full test it was no better and took 70% longer.
+3. `neural/export_prosody.py` writes `prosody.lua`. It is generated straight-line Lua with the weights as literals, rounded to at most ~120 shared values per kernel. That keeps every constant in Lua's RK operand range, so each multiply-add is exactly 2 VM instructions. The plugin compiles it one chunk per timer event. Its output matches PyTorch to within 1e-4.
+4. On the Core, `NvKAppend` rebuilds Kokoro's exact phoneme string from the dictionary pronunciations, including punctuation and "the" said "thee" before vowels. The plugin now also says it that way. ProsodyNet runs in `PrStep` pieces (~40k instructions each), and `NvApplyProsody` gives every target sound a predicted length and pitch.
+5. The target cost adds `NvWDur` x |ln(recorded/predicted length)| and `NvWF0` x |recorded - predicted pitch|.
+6. PSOLA (`NvPs*`, source in `neural/psola.lua`) runs per stretch:
+   - Pitch marks are tracked from the waveform. Voicing comes from the sound class, because units.bin's pitch byte calls 26% of vowels unvoiced.
+   - Each mark moves `Melody correction` % of the way to the predicted pitch (smoothed, at most 4 semitones).
+   - Time-scaling gives Rate a real speed control. Pulling sound lengths toward the prediction measured no gain, so `NvTsAmt` = 0.
+7. Timer events now use `CallAfter(f, 0)`. That costs 0.03 ms on the Core; 0.001 cost 1.07 ms.
+
+**Results:** 30 messages (`neural/eval_messages.txt`), plugin Lua against Kokoro reading live (`neural/eval_prosody.py`):
+
+| | F0 error (semitones) | melody shape | spectral |
+|---|---|---|---|
+| 0.7 | 2.72 | 2.62 | 44.0 |
+| 0.8, Melody correction 0 (selection only) | 1.95 | 1.85 | 42.7 |
+| **0.8, Melody correction 80 (default)** | **1.75** | **1.69** | 44.6 |
+| 0.8 with Kokoro's own prosody (ceiling) | 1.12 | 1.10 | 42.7 |
+
+- **Unknown, and needs ears:** the spectral distance rises with PSOLA. That may be faint processing artifacts, or the metric reacting to pitch. This is why Melody correction is a knob. Listening pairs: `samples/v08_*` (kokoro, was07, melody0, melody80).
+- **Core estimate (25 M instructions/s):** about 1.1 s per one- or two-sentence message (0.7: ~0.5 s). The heaviest timer event is 45k instructions.
+
+**Not yet proven on a Core:** compiling `prosody.lua` (1.4 MB, one chunk per event), the build time, and how PSOLA sounds.
+
 ## Setup page controls
-Comma pause ms (200), Sentence pause ms (380), Join smoothing ms (7), Pronunciations (`Ruiz = roo ease`, one per line; phonemes between slashes for experts), Rescan Libraries, Clear Cache. Rate (Announce page) scales the pauses.
+Comma pause ms (200), Sentence pause ms (380), Join smoothing ms (7), Melody correction % (80), Pronunciations (`Ruiz = roo ease`, one per line; phonemes between slashes for experts), Rescan Libraries, Clear Cache. Rate (Announce page) changes the speed of speech and pauses (PSOLA).
 
 ## Status
 
@@ -78,7 +110,16 @@ Max execution limits exceeded
 - **Small prosody network: viable.** A small model that predicts pitch and duration per phoneme costs about 10^5 MAC per phoneme, so a 50-phoneme message is about 0.4 s.
   - That could drive the PSOLA step (plan step 2) with a learned pitch contour instead of a rule.
 
-## Next steps: the refinement plan (agreed with Pierce, 2026-12-02)
+## Next steps after 0.8
+1. **Pierce on the Core:**
+   - Install 0.8 and upload `prosody.lua` (from the v3 release) into `WordLib/kokoro_heart_v3`. Rescan, then Clear Cache.
+   - Report the "Speech built in" lines, and whether Melody correction 80 or 0 sounds better.
+   - Send the worst messages.
+2. If PSOLA sounds rough, improve the pitch marks. A rebuilt library could store real pitch marks and a reliable pitch (pyin) per unit. The join cost also uses the unreliable pitch byte.
+3. The gap to the ceiling (1.75 vs 1.12) is the model. A bigger model did not help, so the likely gain is in more varied teacher text, or Pierce's real announcements.
+4. The refinement plan below is still valid: step 0 is done (`neural/render_eval.sh` + `eval_prosody.py`), and step 2 (PSOLA) is done.
+
+## The refinement plan (agreed with Pierce, 2026-12-02)
 
 **Where it stands:** 0.7.0.0 with `kokoro_heart_v3` is uploaded and running on Pierce's home Core. Pierce: "it is a lot better but still pretty choppy". He asked how to get to the "this sounds actually good" range, and whether the system can build a sentence, judge how natural it sounds and keep processing until it sounds good.
 
@@ -135,7 +176,9 @@ This builds the "build, judge, adjust, repeat" loop Pierce asked for. It runs of
 | `unitvoice/corpus.py` | Templates, free-standing sentences, carrier sentences, blocklist |
 | `unitvoice/vqa/` | `vqa_enc.c` encoder, `vqa.py` reference decoder |
 | `unitvoice/run_mac.sh` | Sets up `.venv`, speed-tests CPU vs Apple GPU, builds in the background |
-| `tests/` | Offline tests; `nv_tinylib.lua` makes a tiny library (PCM or VQA1, with a Lua copy of the encoder); `fixtures/vqa_sample.vqa` |
+| `neural/` | Prosody model: `gen_prosody.py` (Kokoro teacher data), `train_prosody.py`, `export_prosody.py` (writes `prosody.lua`), `prosody_runtime.lua` + `psola.lua` (sources of the plugin's code), `oracle.py`, `make_refs.py`, `render_eval.sh` + `eval_prosody.py` (score the plugin against Kokoro), `make_test_fixture.py` |
+| `tools/core_speedtest.lua` | Core Lua speed test |
+| `tests/` | Offline tests; `nv_tinylib.lua` makes a tiny library (PCM or VQA1, with a Lua copy of the encoder); `fixtures/vqa_sample.vqa`, `fixtures/prosody_tiny*.lua` (tiny network + PyTorch output) |
 | `samples/` | Listening samples |
 
 **Tests:** `py <qsys-kit>/tools/run_test.py tests/Announcer_test.lua tests/Announcer_named_test.lua tests/Announcer_natural_test.lua`. Set `NV_ROOT`/`NV_NAME`/`NV_OUT`/`NV_MESSAGES` before `Announcer_natural_test.lua` to also test a real library. The qsys-kit is `Vivo-Technologies/vivo-qsys-agent-kit` (on the Mac at `~/Claude/vivo-qsys-agent-kit`, with a `py` shim; QSC's design-time evaluator needs `lua53.exe`, so run full `qcheck` on Windows).
@@ -153,3 +196,4 @@ This builds the "build, judge, adjust, repeat" loop Pierce asked for. It runs of
 - 0.4-0.5: word-level unit selection; 0.5 proven on the Core. Release `voice-kokoro_heart-2026-12-01` (1 GB WAV).
 - 0.6: phone-level engine, dictionary, Setup controls. Release `voice-kokoro_heart_v2-2026-12-01` (1.45 GB WAV, 8.4 h of speech). Distance from Kokoro-live on 8 messages: 0.5 = 28.1, 0.6 = 15.1 (lower is better).
 - 0.7: VQA1 compression (3.5x the speech in the same space), carrier sentences for ~12k everyday words, fewer timer events per stretch, build timing line.
+- 0.8: neural prosody model (ProsodyNet in Lua, distilled from Kokoro), prosody-guided selection, PSOLA melody correction, real Rate control, CallAfter(0). `prosody.lua` added to release `voice-kokoro_heart_v3-2026-12-01`.
