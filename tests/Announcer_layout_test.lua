@@ -18,10 +18,18 @@ end
 for _, player in ipairs({"Built-in", "Named Component"}) do
   for _, ducker in ipairs({"None", "Stereo", "Multi-channel"}) do
     for _, slots in ipairs({2, 50}) do
-      for page = 1, #PageNames do
-        local props = {["Audio Player"] = {Value = player}, ["Message Slots"] = {Value = slots},
-          ["Ducker"] = {Value = ducker}, ["Ducker Channels"] = {Value = 16}, ["page_index"] = {Value = page}}
-        local tag = PageNames[page] .. " (" .. player .. ", " .. ducker .. ", " .. slots .. "): "
+     for _, rooms in ipairs({0, 1, 10}) do
+      local base = {["Audio Player"] = {Value = player}, ["Message Slots"] = {Value = slots},
+        ["Ducker"] = {Value = ducker}, ["Ducker Channels"] = {Value = 16}, ["Meeting Rooms"] = {Value = rooms},
+        ["Room Announce"] = {Value = RoomPerRoom}}
+      local pages = PagesFor(base)
+      Assert(#pages == (rooms > 0 and 5 or 4) and (rooms == 0 or pages[4] == "Meetings"), "Meetings page only with rooms")
+      for page = 1, #pages do
+        local props = {page_index = {Value = page}}
+        for k, v in pairs(base) do
+          props[k] = v
+        end
+        local tag = pages[page] .. " (" .. player .. ", " .. ducker .. ", " .. slots .. ", rooms " .. rooms .. "): "
         local layout, graphics = GetControlLayout(props)
         local status = layout["Status"]
         local pw = graphics[1].Size[1]
@@ -35,6 +43,11 @@ for _, player in ipairs({"Built-in", "Named Component"}) do
           end
         end
         for name, c in pairs(layout) do
+          if c.Style == "ComboBox" or c.Style == "ListBox" or name == "MsgText" or name == "Voice" or
+            name:find("^SchedTime ") or name == "APIKey" or name == "OneOffText" or (name:find("^Room[NCH][aai][mld]") and not name:find("^RoomCall")) or
+            name:find("^Cal[TCS][el][ni][ae]") then
+            Assert(c.TextColor == nil and c.Color == nil, tag .. "input box uses the Designer theme colours: " .. name)
+          end
           Assert(c.Size[1] >= 0 and c.Size[2] >= 0, tag .. "non-negative " .. name)
           Assert(c.Position[1] + c.Size[1] <= pw and c.Position[2] + c.Size[2] <= ph, tag .. "inside the page " .. name)
           if name ~= "Status" then
@@ -46,6 +59,7 @@ for _, player in ipairs({"Built-in", "Named Component"}) do
           end
         end
       end
+     end
     end
   end
 end

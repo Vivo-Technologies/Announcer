@@ -1,4 +1,4 @@
-# Vivo~Announcer 1.5.2.0
+# Vivo~Announcer 1.8.1.0
 
 > Working on this project? Read [HANDOFF.md](HANDOFF.md) first. Decisions are in [docs/adr](docs/adr), and terms in [GLOSSARY.md](GLOSSARY.md).
 
@@ -11,6 +11,7 @@ On top of the bank:
 - **Hold-to-loop** buttons repeat a message until stopped.
 - Up to **10 schedules** play messages automatically.
 - **Announce now** speaks a one-off message.
+- Optional **meeting alerts** for up to 10 rooms: a banked message plays a set time before each meeting on the room's calendar (Microsoft 365 or an iCal link), but never while the room is on a call.
 
 Voice services. Both have a free monthly allowance; check each provider's current terms:
 
@@ -22,6 +23,9 @@ Voice services. Both have a free monthly allowance; check each provider's curren
 Fifty messages of 200 words come to about 60,000 characters, well inside either allowance. Re-making messages uses more of it, but only when you press MAKE or ANNOUNCE.
 
 ## Upgrading
+
+**From 1.6**
+- Nothing changes until you set the new **Meeting Rooms** property above 0.
 
 **From 1.4**
 - The Ducker **Message** knob is gone, and Level has moved from the Messages page to Setup > Volume > **Message**, the one message volume. If you had turned Message down, turn Level down by the same amount, and re-wire anything that was on the Message Level pin.
@@ -46,6 +50,10 @@ Fifty messages of 200 words come to about 60,000 characters, well inside either 
 - The list on the left shows every slot, with tags `(not made)` and `(edited)` where they apply.
 - Pick a slot, then give it an optional **Button name**, type the **Message**, and pick a **Voice** and a **Speed**.
 - **CHIME** turns the chime on or off for this message.
+- **Style (Azure voices)** sets the tone of voice, for example cheerful, calm, serious, newscast, whispering or shouting. **Strength %** makes the style weaker (down to 10%) or stronger (up to 200%). The list shows the styles the picked voice supports. Voices with styles show a count in the voice list, for example `Aria (en-US, Female, 14 styles)`.
+  - Press **Load Voices** on Setup to get each voice's styles. The built-in list already knows the styles of its voices. Ava, Emma, Brian, Natasha and William have none; Jenny, Guy, Aria and Davis have the most.
+  - Google voices have no styles, so the box reads `(Azure voices only)`.
+  - Changing the style or strength marks the message `(edited)`. Press MAKE to remake it.
 - **MAKE** creates the clip and plays it once without the chime. It skips that preview if a scheduled message or a loop is playing, so it never cuts one off.
 - **PLAY** plays the slot's clip again.
 - **STOP** stops playback and clears any waiting makes and schedules.
@@ -54,7 +62,7 @@ Fifty messages of 200 words come to about 60,000 characters, well inside either 
 **Play**
 - One button per made message, labelled with its name. These are what you put on a UCI.
 - **Press** a button to play its message once.
-- **Hold** it for the **Hold to loop** time (Setup, default 2 s) to loop the message, with a 1 s gap between repeats. While it loops, the button blinks red and reads **Press to Stop**. Press it again, press **Stop**, or press another message's button to end the loop. A loop also stops by itself after the **Loop time limit**.
+- **Hold** it for the **Hold to loop** time (Setup, default 2 s) to loop the message. While you hold, the button turns amber and counts down ('Loop in 2', 'Loop in 1'); let go before that and it plays once. The chime plays once at the start of a loop; the repeats are the message alone, about 1.5 s apart. While it loops, the button blinks red and reads **Press to Stop**. Press it again, press **Stop**, or press another message's button to end the loop. A loop also stops by itself after the **Loop time limit**.
 - The buttons have control pins. They are momentary: a pulse plays once, and holding the pin high for the hold time loops.
 - **Announce now**:
   - Type a one-off message, pick a voice, and press **ANNOUNCE**. The Core makes the clip (internet needed) and plays it with the chime.
@@ -87,7 +95,7 @@ Fifty messages of 200 words come to about 60,000 characters, well inside either 
 **Setup**
 - **Voice service** and **Azure region** (letters and digits only, e.g. `eastus`).
 - **API key**: type or paste it and press Enter (see [The API key](#the-api-key)). **Clear Key** removes it.
-- **Load Voices** fetches the service's full voice list (filtered by the Voice Languages property) and checks the key.
+- **Load Voices** fetches the service's full voice list (filtered by the Voice Languages property) and checks the key. The list is kept in `voices.json` on the Core, so it comes back after a restart; press it again only to pick up new voices or after changing Voice Languages.
 - **Make Changed** makes every message that is new or edited, for example after you switch voice service.
 - **Hold to loop**: how many seconds (1 to 6) a Play page button must be held before its message loops.
 - **Loop time limit**: after how many minutes (0 to 120, default 30) a loop stops by itself. 0 means never.
@@ -102,6 +110,38 @@ Fifty messages of 200 words come to about 60,000 characters, well inside either 
   - **Duck by** (Duck Level): how far the program audio drops while a message plays (default -20 dB).
   - **Bypass**: stops the ducking. Program audio still passes through.
 - **Audio Player Code Name** appears only for the Named Component player.
+
+## Meeting alerts
+
+Set **Meeting Rooms** (1 to 10). A **Meetings** page appears before Setup.
+
+**Where the alert plays** (the **Room Announce** property):
+- **Announce per room (no duck)**: each room gets its own **Room N Out** pin. Wire it to that room's speakers or mixer. The alert plays only there, with no Announcing and no duck. Every other message still plays through the usual output. This needs the Built-in player.
+- **Announce all (with duck)**: the alert plays like any other message, out of the usual output, with Announcing and the ducker. Use this for a small office with one meeting room.
+
+**Calendar service** (one choice for all rooms):
+- **Microsoft 365**: one app login for all rooms. In Microsoft Entra, register an app and give it the **Calendars.Read** *application* permission with admin consent. To limit it to the room mailboxes, add an Exchange application access policy or RBAC for Applications scope. Then enter the **Tenant ID**, **Client ID** and **Client secret**. Each room's calendar is its **room mailbox** address, e.g. `conf-a@contoso.com`.
+- **iCal link**: each room's calendar is its iCal address. In Outlook on the web, use Settings > Calendar > Shared calendars > Publish a calendar, and copy the ICS link. In Google Calendar, use the room calendar's **Secret address in iCal format**. `webcal://` links work too.
+
+**Per room** (each field has its caption above it): ON, a name, the calendar, the room's **HID Code Name** (the conferencing HID component, Script Access on), the **Message** to play, and **TEST**.
+- **Call (HID off hook)**: a red LED and a line that follow the HID every second: *Not in a call*, *In a call: alert skipped*, *No HID set: no alerts*, *HID not found: no alerts*. The LED is also an output pin.
+- The bold line along the bottom of the card shows the next meeting and its alert time. It is green when the alert will play, and amber with the reason when it won't (no HID, no message picked, a calendar error).
+- With **iCal link** chosen, the Microsoft 365 boxes are greyed out. **Check now** ends with *Calendars checked: N meetings in the next 24 h*.
+
+**Rules:**
+- The alert plays **Minutes Before** each meeting (1 to 60, one setting for all rooms; default 15).
+- **Never during a call.** Before every alert, TEST included, the plugin reads the room's HID `spk.led.off.hook`. If it is on, the alert is skipped and Status says *Room N (name): in meeting, skipping meeting alert*. Other messages still play.
+- **The HID is required.** With no HID Code Name, or one that can't be found, no alert plays and Status says *for meeting alerts, the HID component is required*.
+- A meeting booked inside the lead time still gets one alert at once, if at least 2 minutes remain (less with a lead time of 1 or 2 minutes).
+- An alert waits for any message already playing, then plays. An alert for a room turned off meanwhile is dropped. Alerted meetings are remembered over a restart.
+- All-day, cancelled and Free (or "transparent") meetings never alert.
+- Each meeting alerts once. If a schedule or another alert is playing, the alert waits its turn, like schedules do.
+- Calendars are checked every 5 minutes, one room at a time, looking 24 hours ahead. **Check now** checks at once. If a check fails, the room keeps its last good list and shows the error.
+- iCal repeats are understood for daily, weekly (by day), monthly (by date or "2nd Tuesday") and yearly meetings, with removed and moved meetings. Each meeting's own time zone is honoured. Outlook keeps the organizer's zone on repeating meetings, so a 9:30 Mountain meeting shows as 11:30 on an Eastern Core. Zones come from the calendar file, or a built-in US table. Set the Core's time zone to the site's, because alert times are shown in Core time. With Debug Print on, Check now lists every meeting read in the next 24 h and why any was skipped.
+
+**iCal links are private**: a published Outlook or Google link holds an email address and a token, and anyone with it can read the calendar. After you press Enter, the box shows only the site, e.g. `outlook.office365.com/... (link hidden)`. The link is kept in `meetings.json` on the Core and masked in the log and Status. To change it, paste a new link; to remove it, clear the box. A link typed offline is moved out of the box at start-up (save the design afterwards so the design file drops it). Room mailbox addresses stay visible.
+
+**The client secret** follows the API key rules: it is write-only, saved only in `settings.json` on the Core, and never shown or logged. **Clear** removes it. Type it with Designer connected to the Core; a secret typed offline is moved into `settings.json` at start-up, but stays in the design file until you clear the box offline and save.
 
 ## Ducker
 
@@ -126,6 +166,11 @@ Set the **Ducker** property to Mono, Stereo or Multi-channel (3 to 16 channels, 
 | Schedule N On | in/out | turn schedule N on or off from logic |
 | Level, Chime Level | in/out | message volume, chime volume |
 | Duck Level, Bypass | in/out | ducker settings (Ducker property) |
+| Room N Out | out | meeting alerts for room N (Room Announce: per room) |
+| Room N On | in/out | turn room N's meeting alerts on or off |
+| Room N Next | out | room N's next meeting as text |
+| Room N In Call | out | room N's HID shows a call |
+| Check Now | in | check the calendars at once |
 | Announcing | out | true from 0.5 s before the chime until 0.5 s after the message; wire to a ducker |
 | Playing, Busy, Looping | out | status lights |
 | Schedule N Next | out | the schedule's next play as text |
@@ -145,7 +190,7 @@ Anyone who can download files from the Core's media drive (Core Manager) can rea
 - Turn on Core Manager **Access Control**.
 - Restrict the key at the provider. On Google, limit it to the Text-to-Speech API and the site's public IP, and set a budget alert. On Azure, use a separate Free F0 Speech resource per site.
 
-In Emulate, `settings.json` is written to a folder on your laptop, which may sync to OneDrive. Avoid entering a real key while emulating.
+Emulate may have no writable media drive (seen with Designer 10.x on 2026-12-03): nothing is saved, Status says so, and keys, voices and the Meetings page last only until Emulate stops. Making messages, Load Voices and calendar checks still work. Test saving on a Core.
 
 A new Core, or a wiped media drive, needs the key typed again.
 
@@ -159,11 +204,13 @@ A new Core, or a wiped media drive, needs the key typed again.
 | Voice Languages | Language codes for Load Voices, e.g. `en,es` | `en,es` |
 | Ducker | None, Mono, Stereo, Multi-channel | None |
 | Ducker Channels | 3 to 16 (Multi-channel only) | 4 |
+| Meeting Rooms | 0 (off) to 10 | 0 |
+| Room Announce | Announce per room (no duck), Announce all (with duck); shown when Meeting Rooms is above 0 | Announce per room |
 | Debug Print | Yes / No | No |
 
 ## Core requirements and files
 
-- While you MAKE or ANNOUNCE, the Core needs a **gateway, DNS and internet access**, because it calls the service over HTTPS.
+- While you MAKE or ANNOUNCE, the Core needs a **gateway, DNS and internet access**, because it calls the service over HTTPS. Meeting alerts need it all the time, to read the calendars.
 - Playback, schedules and chimes need none of that.
 - Clips are 48 kHz 16-bit mono WAV, about 1 MB per 10 seconds of speech.
 - Files in `media/Audio/Announcements/`:
@@ -173,7 +220,9 @@ A new Core, or a wiped media drive, needs the key typed again.
 | `MsgNN_<hash>.wav` | the messages |
 | `messages.json` | the bank: text, voice, speed, chime, length, file name |
 | `schedules.json` | schedules and skip dates |
-| `settings.json` | voice service, region, chime, the API key, and the last one-off |
+| `settings.json` | voice service, region, chime, the API key, the Microsoft 365 client secret, and the last one-off |
+| `meetings.json` | the Meetings page: service, tenant and client IDs, lead time, rooms and their calendars (private iCal links included; no client secret) |
+| `voices.json` | each service's Load Voices list |
 | `Chime_Ntone_v1.wav` | built-in chimes |
 | `OneOff_<hash>.wav` | the last Announce now clip |
 
@@ -184,6 +233,6 @@ A new Core, or a wiped media drive, needs the key typed again.
 ## Repo files
 
 - `Announcer.qplug`: the plugin.
-- `tests/`: offline tests. Run them with `py <qsys-kit>/tools/run_test.py tests/Announcer_test.lua tests/Announcer_named_test.lua tests/Announcer_schedule_test.lua tests/Announcer_v13_test.lua tests/Announcer_ducker_test.lua tests/Announcer_ducker_named_test.lua tests/Announcer_layout_test.lua tests/Announcer_levels_test.lua`.
+- `tests/`: offline tests. Run them with `py <qsys-kit>/tools/run_test.py tests/Announcer_test.lua tests/Announcer_named_test.lua tests/Announcer_schedule_test.lua tests/Announcer_v13_test.lua tests/Announcer_ducker_test.lua tests/Announcer_ducker_named_test.lua tests/Announcer_layout_test.lua tests/Announcer_levels_test.lua tests/Announcer_hold_core_test.lua tests/Announcer_meetings_test.lua tests/Announcer_meetings_review_test.lua tests/Announcer_folder_test.lua tests/Announcer_meetings_layout_test.lua tests/Announcer_style_test.lua`.
 - `docs/adr/`: decisions (write-only key; one output with chime and Announce now; built-in ducker).
 - `unitvoice/`, `neural/`, `samples/`, `tools/core_speedtest.lua`: the superseded on-Core voice (0.4 to 0.8), kept for history. 0.8.0.0 is the last version with it (git tag `v0.8.0.0`).
