@@ -10,7 +10,7 @@ Controls.Rate.Value = 100
 Controls.APIKey.String = "K"   -- typed in Designer before deploying
 Controls.Region.String = "eastus"
 
-Mock.LoadScript("../Announcer.qplug")
+LoadPlugin()
 AssertEq(Controls.Status.String, "Ready, 0 of 3 messages made", "key from Designer -> ready")
 local names = {}
 for _, c in ipairs(GetControls({["Audio Player"] = {Value = "Named Component"}, ["Message Slots"] = {Value = 3}})) do

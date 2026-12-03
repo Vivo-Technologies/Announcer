@@ -9,8 +9,13 @@ io.open = function(path, mode)
   end
   if (mode or "r"):find("w") then
     local parts = {}
-    return {write = function(self, d) parts[#parts + 1] = d end,
-      close = function() Files[path] = table.concat(parts) end}
+    -- like real Lua: write returns the handle (nil + error when the drive is full), close returns true
+    return {write = function(self, d)
+        if MediaFull then return nil, "No space left on device" end
+        parts[#parts + 1] = d
+        return self
+      end,
+      close = function() if not MediaFull then Files[path] = table.concat(parts) end; return true end}
   end
   if Files[path] == nil then
     return nil, path .. ": No such file or directory"
@@ -76,4 +81,11 @@ function Reply(code, data, err)
 end
 
 function Done()
+end
+
+-- The 1.0-1.2 tests run without the 1.3 chime and ducking lead (Announcer_v13_test.lua covers those)
+function LoadPlugin()
+  Controls.ChimeStyle.String = "None"
+  Mock.LoadScript("../Announcer.qplug")
+  DuckLead = 0
 end

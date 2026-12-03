@@ -15,7 +15,7 @@ Player.play.EventHandler = function() Played = Played + 1; Player.playing.Boolea
 Player.stop.EventHandler = function() Stopped = Stopped + 1; Player.playing.Boolean = false end
 Controls.Rate.Value = 100  -- Designer DefaultValues (the mock starts at 0)
 
-Mock.LoadScript("../Announcer.qplug")
+LoadPlugin()
 
 --*** design time ***
 local function Props(player, slots, page)
@@ -47,6 +47,26 @@ AssertEq(plays, 100, "50 Play buttons on the Play page (both player modes)")
 AssertEq(GetControlLayout(Props("Built-in", 50, 2))["PlayButton 1"].ButtonStyle, "Momentary",
   "Play page buttons are momentary in the layout (Trigger there sends only a pulse)")
 AssertEq(#GetPages(Props("Built-in", 50)), 4, "four pages")
+-- every control and graphic has a non-negative size inside its page (Designer: "Width and Height must be
+-- non-negative" when one does not), at the smallest and largest slot counts, both player modes
+for page = 1, #PageNames do
+  for _, player in ipairs({"Built-in", "Named Component"}) do
+    for _, slots in ipairs({2, 50}) do
+      local layout, graphics = GetControlLayout(Props(player, slots, page))
+      local items = {}
+      for k, v in pairs(layout) do items[#items + 1] = {k, v} end
+      for i, g in ipairs(graphics) do items[#items + 1] = {"graphic " .. i .. " " .. tostring(g.Text or g.Type), g} end
+      local bw, bh = graphics[1].Size[1], graphics[1].Size[2]
+      for _, it in ipairs(items) do
+        local name, v = it[1], it[2]
+        local where = PageNames[page] .. "/" .. player .. "/" .. slots .. ": " .. name
+        Assert(v.Size and v.Size[1] >= 0 and v.Size[2] >= 0, "non-negative size: " .. where)
+        Assert(v.Position and v.Position[1] >= 0 and v.Position[2] >= 0, "on the page: " .. where)
+        Assert(v.Position[1] + v.Size[1] <= bw and v.Position[2] + v.Size[2] <= bh, "inside the page: " .. where)
+      end
+    end
+  end
+end
 
 --*** start-up ***
 AssertEq(StatusCode, 3, "no key -> status 3")
@@ -91,7 +111,12 @@ AssertEq(r.Data, "<speak version='1.0' xml:lang='en-GB'><voice name='en-GB-RyanN
 r = BuildRequest({service = "Azure Speech", key = "K1", region = "eastus"}, "Hi", "en-US-GuyNeural", 90)
 Assert(r.Data:find("<prosody rate='%-10%%'>Hi</prosody>"), "speed 90% -> rate -10%")
 r = BuildRequest({service = "Google Cloud TTS", key = "a b", region = ""}, "Hi", "en-US-Neural2-J", 100)
-AssertEq(r.Url, "https://texttospeech.googleapis.com/v1/text:synthesize?key=a%20b", "Google URL, key encoded")
+AssertEq(r.Url, "https://texttospeech.googleapis.com/v1/text:synthesize", "Google URL carries no key")
+AssertEq(r.Headers["X-Goog-Api-Key"], "a b", "Google key sent in a header")
+local nr, nerr = BuildRequest({service = "Azure Speech", key = "K1", region = "evil.example/x?"}, "Hi", "en-US-GuyNeural", 100)
+Assert(nr == nil and nerr:find("region"), "region with a host/path is refused (key would go elsewhere)")
+nr, nerr = BuildRequest({service = "Azure Speech", key = "K1", region = "eastus"}, "Hi", "x'><evil", 100)
+Assert(nr == nil and nerr:find("voice"), "voice id that breaks the SSML is refused")
 local body = rapidjson.decode(r.Data)
 AssertEq(body.voice.name, "en-US-Neural2-J", "Google voice")
 AssertEq(body.voice.languageCode, "en-US", "Google language")
@@ -121,8 +146,19 @@ AssertEq(Mock.http, nil, "no request without a key")
 AssertEq(StatusCode, 3, "status asks for setup")
 
 Mock.Press(Controls.APIKey, "AZKEY")
+AssertEq(Controls.APIKey.String, "", "key box cleared at once (write-only)")
+AssertEq(Controls.KeyState.String, "Key set", "a short key shows none of itself")
+Assert(not Controls.Status.String:find("AZKEY"), "key not in Status")
+Mock.Press(Controls.Region, "EastUS ")
+AssertEq(Controls.Region.String, "eastus", "region tidied to lower case")
+Assert(Files["media/Audio/Announcements/settings.json"]:find("AZKEY"), "key saved on the Core for a reboot")
+Mock.Press(Controls.Region, "east.us/x")
+AssertEq(StatusCode, 2, "bad region refused")
+Assert(not Files["media/Audio/Announcements/settings.json"]:find("east.us"), "bad region not saved")
 Mock.Press(Controls.Region, "eastus")
-Assert(Files["media/Audio/Announcements/settings.json"]:find("AZKEY"), "settings saved for a reboot")
+AssertEq(Redact("HTTP 401 for key AZKEY and AZKEY"), "HTTP 401 for key *** and ***", "Redact masks every copy")
+SetStatus(1, "echo AZKEY")
+Assert(not Controls.Status.String:find("AZKEY"), "SetStatus masks the key")
 
 --*** make ***
 Mock.Press(Controls.Make)
@@ -152,6 +188,7 @@ AssertEq(Controls.Status.String, "Ready, 1 of 5 messages made", "ready after pla
 --*** edit and remake replaces the file ***
 Mock.Press(Controls.Rate, 110)
 AssertEq(Controls.MessageList.Choices[2], "02  Pool Closing  (edited)", "speed change marks edited")
+Assert(#Controls.SlotInfo.String * 5.5 <= 326, "slot info fits its line: " .. Controls.SlotInfo.String)
 Mock.Press(Controls.Make)
 Assert(Mock.http.Data:find("rate='%+10%%'"), "remake uses the new speed")
 Reply(200, MakeWav(3))
@@ -375,8 +412,10 @@ local made4 = Bank[4].file
 Controls.APIKey.String = ""
 Controls.Region.String = ""
 Controls.Service.String = ""
-Mock.LoadScript("../Announcer.qplug")
-AssertEq(Controls.APIKey.String, "AZKEY", "key restored from settings.json")
+LoadPlugin()
+AssertEq(Controls.APIKey.String, "", "key never written back to the box")
+AssertEq(ApiKey, "AZKEY", "key restored from settings.json")
+AssertEq(Controls.KeyState.String, "Key set", "key state after restart")
 AssertEq(Controls.Region.String, "eastus", "region restored")
 AssertEq(Bank[4].file, made4, "made clip restored")
 AssertEq(Bank[4].text, "Fire drill at one.", "edited text restored")
@@ -404,7 +443,8 @@ Mock.Press(Controls.APIKey, "GKEY")
 Mock.Press(Controls.MessageList, Controls.MessageList.Choices[1])
 Mock.Press(Controls.MsgText, "Welcome.")
 Mock.Press(Controls.Make)
-Assert(Mock.http.Url:find("texttospeech.googleapis.com") and Mock.http.Url:find("key=GKEY"), "Google request")
+Assert(Mock.http.Url:find("texttospeech.googleapis.com") and not Mock.http.Url:find("GKEY"), "Google request, no key in URL")
+AssertEq(Mock.http.Headers["X-Goog-Api-Key"], "GKEY", "Google key header")
 AssertEq(rapidjson.decode(Mock.http.Data).voice.name, "en-US-Chirp3-HD-Aoede", "Google default voice")
 Reply(200, '{"audioContent":"' .. B64(MakeWav(1)) .. '"}')
 Assert(Bank[1].file and Files["media/Audio/Announcements/" .. Bank[1].file], "Google clip saved")
@@ -418,5 +458,76 @@ Mock.Press(Controls.LoadVoices)
 Reply(200, '{"voices":[{"name":"en-US-Chirp3-HD-Kore","ssmlGender":"FEMALE"},{"name":"de-DE-Neural2-A"}]}')
 AssertEq(#Controls.Voice.Choices, 1, "Google list filtered")
 AssertEq(Controls.Voice.Choices[1], "Chirp3-HD-Kore (en-US, female)", "Google label")
+
+
+--*** 1.3 safety ***
+-- Clear Key
+Mock.Press(Controls.ClearKey)
+AssertEq(ApiKey, "", "Clear Key empties the key")
+AssertEq(Controls.KeyState.String, "No key set", "key state cleared")
+Assert(not Files["media/Audio/Announcements/settings.json"]:find("GKEY"), "cleared key gone from settings.json")
+Mock.Press(Controls.APIKey, "GKEY")
+
+-- a key saved in the design (typed in Designer / saved by 1.2) moves to settings.json and leaves the box
+Files["media/Audio/Announcements/settings.json"] = nil
+Files["media/Audio/Announcements/settings.json.bak"] = nil
+Controls.APIKey.String = "DESIGNKEY"
+LoadPlugin()
+AssertEq(ApiKey, "DESIGNKEY", "design key used when the Core has none")
+AssertEq(Controls.APIKey.String, "", "design key cleared from the box")
+Assert(Files["media/Audio/Announcements/settings.json"]:find("DESIGNKEY"), "design key moved to settings.json")
+-- ...but a newer key on the Core beats an old one still in the design
+Mock.Press(Controls.APIKey, "NEWKEY")
+Controls.APIKey.String = "OLDDESIGNKEY"
+LoadPlugin()
+AssertEq(ApiKey, "NEWKEY", "Core's key beats the design's old key")
+AssertEq(Controls.APIKey.String, "", "box cleared")
+
+-- a damaged messages.json is never saved over
+local good = Files["media/Audio/Announcements/messages.json"]
+Assert(Files["media/Audio/Announcements/messages.json.bak"] == good, "backup copy written")
+Files["media/Audio/Announcements/messages.json"] = good:sub(1, 40)   -- truncated mid-write
+LoadPlugin()
+Assert(not BankLocked, "falls back to the .bak copy")
+AssertEq(Bank[4].text, "Fire drill at one.", "messages recovered from the backup")
+Files["media/Audio/Announcements/messages.json"] = good:sub(1, 40)
+Files["media/Audio/Announcements/messages.json.bak"] = good:sub(1, 30)
+LoadPlugin()
+Assert(BankLocked, "both copies damaged -> locked")
+AssertEq(StatusCode, 2, "fault shown")
+Mock.Press(Controls.MessageList, Controls.MessageList.Choices[1])
+Mock.Press(Controls.MsgText, "Overwrite attempt")
+AssertEq(Files["media/Audio/Announcements/messages.json"], good:sub(1, 40), "damaged file left alone")
+Files["media/Audio/Announcements/messages.json"] = good
+Files["media/Audio/Announcements/messages.json.bak"] = good
+LoadPlugin()
+Assert(not BankLocked, "unlocked with a good file")
+
+-- a full media drive is reported, and the last good file stays
+MediaFull = true
+Mock.Press(Controls.MsgText, "Edited while full")
+MediaFull = false
+AssertEq(StatusCode, 2, "save failure is a fault")
+Assert(Controls.Status.String:find("messages.json"), "says which file")
+AssertEq(Files["media/Audio/Announcements/messages.json"], good, "good file kept when the drive is full")
+
+-- fewer Message Slots keeps the hidden ones
+Properties["Message Slots"].Value = 3
+LoadPlugin()
+Mock.Press(Controls.MsgText, "Edited with 3 slots")
+local saved = rapidjson.decode(Files["media/Audio/Announcements/messages.json"])
+AssertEq(#saved.slots, 5, "slots 4-5 kept in messages.json")
+AssertEq(saved.slots[4].text, "Fire drill at one.", "hidden slot 4 unchanged")
+Properties["Message Slots"].Value = 5
+
+-- orphan sweep at start-up
+Files["media/Audio/Announcements/Msg09_deadbeef.wav"] = "x"
+local realGet = dir.get
+dir.get = function() return {{name = "Msg09_deadbeef.wav", type = "file"}, {name = Bank[4].file or "x", type = "file"},
+  {name = "chime_mine.wav", type = "file"}} end
+LoadPlugin()
+AssertEq(Files["media/Audio/Announcements/Msg09_deadbeef.wav"], nil, "unused message file removed")
+Assert(Files["media/Audio/Announcements/" .. Bank[4].file], "used message file kept")
+dir.get = realGet
 
 Done()

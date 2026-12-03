@@ -20,7 +20,7 @@ local function T(y, mo, d, h, mi, s)
   return os.time({year = y, month = mo, day = d, hour = h, min = mi, sec = s or 0})
 end
 
-Mock.LoadScript("../Announcer.qplug")
+LoadPlugin()
 
 --*** pure: time ***
 AssertEq(ParseTime("17:00"), 1020, "24 h")
@@ -269,7 +269,7 @@ Mock.Advance(1)
 Controls.LoopHold.Value = 2
 
 -- Stop clears waiting schedules
-SchedQueue = {2}
+SchedQueue = {{k = 2, t = Clock()}}
 Mock.Press(Controls.Stop)
 AssertEq(#SchedQueue, 0, "Stop clears the schedule queue")
 
@@ -283,7 +283,7 @@ Assert(Controls.SchedDate[4].IsDisabled, "date box off for every day")
 --*** restart: schedules.json comes back ***
 Controls.SchedOn[1].Boolean = false
 Controls.SchedTime[1].String = ""
-Mock.LoadScript("../Announcer.qplug")
+LoadPlugin()
 Clock = function() return base + math.floor(Mock.clock - t0) end
 ShowSchedules()
 Assert(Controls.SchedOn[1].Boolean, "schedule 1 on after restart")
@@ -296,12 +296,13 @@ Assert(not Controls.SchedOn[2].Boolean, "schedule 2 off after restart")
 
 --*** review finding 2: a schedule set in Designer (no schedules.json yet) keeps its days ***
 Files["media/Audio/Announcements/schedules.json"] = nil
+Files["media/Audio/Announcements/schedules.json.bak"] = nil
 Controls.SchedOn[5].Boolean = true
 Controls.SchedMsg[5].String = "01  Store closes in fifteen..."
 Controls.SchedTime[5].String = "5pm"
 Controls.SchedRepeat[5].String = RuleWeekly
 for dd = 1, 7 do Controls.SchedDay[28 + dd].Boolean = (dd == 1 or dd == 3) end
-Mock.LoadScript("../Announcer.qplug")
+LoadPlugin()
 Clock = function() return base + math.floor(Mock.clock - t0) end
 ShowSchedules()
 Assert(Sched[5].days[1] and Sched[5].days[3] and not Sched[5].days[2], "design's Mon/Wed kept")
