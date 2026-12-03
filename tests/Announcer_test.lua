@@ -72,7 +72,7 @@ end
 AssertEq(StatusCode, 3, "no key -> status 3")
 Assert(Controls.Status.String:find("API key"), "asks for the key")
 AssertEq(Controls.Service.String, "Azure Speech", "Azure by default")
-AssertEq(#Controls.Voice.Choices, 12, "built-in Azure voices")
+AssertEq(#Controls.Voice.Choices, 14, "built-in Azure voices")
 AssertEq(#Controls.MessageList.Choices, 5, "one list entry per slot")
 AssertEq(Controls.MessageList.Choices[1], "01  (empty)", "empty entry")
 AssertEq(Controls.Voice.String, "Ava (US, female)", "default voice shown")
@@ -233,10 +233,27 @@ Mock.Advance(LoopGap + 1)
 AssertEq(Played, 1, "a short press is not repeated")
 AssertEq(Controls.PlayButton[2].Legend, "Pool Closing", "legend unchanged after a single play")
 
+--*** hold countdown: let go early -> plays once and the button goes back to normal ***
+Controls.LoopHold.Value = 3
+Mock.Press(Controls.PlayButton[2], true)
+Mock.Advance(1.2)
+AssertEq(Controls.PlayButton[2].Legend, "Loop in 2", "3 s hold, 1.2 s in: 2 to go")
+Mock.Press(Controls.PlayButton[2], false)
+AssertEq(Controls.PlayButton[2].Legend, "Pool Closing", "released early: legend back")
+AssertEq(Controls.PlayButton[2].Color, PlayColor, "released early: colour back")
+Mock.Advance(1)
+Player.playing.Boolean = false
+Mock.Advance(LoopGap + 1)
+Assert(LoopSlot == nil, "released early: no loop")
+Played = 1
+
 --*** Hold to loop ***
 Controls.LoopHold.Value = 2
 Mock.Press(Controls.PlayButton[2], true)
+AssertEq(Controls.PlayButton[2].Legend, "Loop in 2", "held: counts down from the hold time")
+AssertEq(Controls.PlayButton[2].Color, HoldColor, "held: amber")
 Mock.Advance(1.5)
+AssertEq(Controls.PlayButton[2].Legend, "Loop in 1", "held: counting down")
 AssertEq(Played, 1, "not looping before the hold time")
 Mock.Advance(1)
 AssertEq(LoopSlot, 2, "held past the hold time -> looping")
@@ -252,10 +269,10 @@ Assert(c1 ~= c2 and (c1 == LoopColor or c2 == LoopColor), "looping button blinks
 Player.playing.Boolean = false   -- clip ends
 Mock.Advance(0.3)
 AssertEq(Played, 2, "gap between repeats")
-Mock.Advance(LoopGap + 0.3)
+Mock.Advance(LoopGap + LoadDelay + 0.3)
 AssertEq(Played, 3, "clip repeats after the gap")
 Player.playing.Boolean = false
-Mock.Advance(LoopGap + 0.6)
+Mock.Advance(LoopGap + LoadDelay + 0.6)
 AssertEq(Played, 4, "and again")
 Mock.Press(Controls.PlayButton[2], true)
 Assert(LoopSlot == nil, "press while looping stops the loop")
@@ -348,7 +365,7 @@ Mock.Advance(0.3)
 Mock.Press(Controls.PlayButton[2], false)
 Mock.Advance(0.5)
 AssertEq(Played, 2, "blind loop: first play")
-Mock.Advance(Bank[2].secs + 0.3 + LoopGap + 0.5)
+Mock.Advance(Bank[2].secs + 0.3 + LoopGap + LoadDelay + 0.5)
 AssertEq(Played, 3, "blind loop: repeats after length + gap")
 Mock.Press(Controls.PlayButton[2], true)
 Mock.Press(Controls.PlayButton[2], false)
@@ -430,11 +447,25 @@ Reply(200, '[{"ShortName":"en-US-AvaMultilingualNeural","LocalName":"Ava","Local
   .. '{"ShortName":"fr-FR-DeniseNeural","LocalName":"Denise","Locale":"fr-FR","Gender":"Female"},'
   .. '{"ShortName":"es-MX-JorgeNeural","LocalName":"Jorge","Locale":"es-MX","Gender":"Male"}]')
 AssertEq(#Controls.Voice.Choices, 2, "filtered to en and es")
+local hd = ParseVoices("Azure Speech", '[{"ShortName":"en-US-Ava:DragonHDLatestNeural","LocalName":"Ava","Locale":"en-US",'
+  .. '"Gender":"Female"},{"ShortName":"en-US-AvaMultilingualNeural","LocalName":"Ava","Locale":"en-US","Gender":"Female"}]',
+  {en = true})
+AssertEq(hd[1][1], "Ava Dragon HD (en-US, Female)", "Dragon HD voices labelled")
+Assert(ValidVoice("en-US-Ava:DragonHDLatestNeural"), "Dragon HD voice names are valid")
+Assert(not ValidVoice("en-US-Ava'/><x"), "quotes and brackets still rejected")
+local hdReq = BuildRequest({service = "Azure Speech", key = "K", region = "eastus"}, "Hi", "en-US-Ava:DragonHDLatestNeural", 100)
+Assert(hdReq and hdReq.Data:find("name='en-US-Ava:DragonHDLatestNeural'", 1, true), "Dragon HD voice sent in the SSML")
+AssertEq(ServiceOf("en-US-Ava:DragonHDLatestNeural"), "Azure Speech", "Dragon HD is an Azure voice")
 AssertEq(Controls.Voice.Choices[1], "Ava Multilingual (en-US, Female)", "voice label")
 Assert(Controls.Status.String:find("2 voices"), "status voices")
 Mock.Press(Controls.LoadVoices)
 Reply(401, "")
 Assert(Controls.Status.String:find("Load Voices failed") and Controls.Status.String:find("API key"), "bad key")
+Assert(Files["media/Audio/Announcements/voices.json"] ~= nil, "loaded voice list saved on the Core")
+SavedVoices = nil   -- a restart: the list is read back from voices.json
+SelectService()
+AssertEq(#Controls.Voice.Choices, 2, "loaded voice list survives a restart (failed reload kept it)")
+AssertEq(Controls.Voice.Choices[2], "Jorge (es-MX, Male)", "saved voice labels")
 
 --*** Google ***
 Mock.Press(Controls.Service, "Google Cloud TTS")

@@ -118,6 +118,7 @@ AssertEq(Player.gain.Value, -5, "message plays at Level")
 Mock.Press(Controls.ChimeLevel, -20)
 AssertEq(Player.gain.Value, -5, "Chime Level does not move the message")
 Assert(Controls.Announcing.Boolean, "Announcing stays on between chime and message")
+Mock.Advance(0.3)   -- the message (0.6 s load delay) is under way before it ends
 EndClip()
 Assert(Controls.Announcing.Boolean, "Announcing still on for the tail")
 Mock.Advance(0.6)
@@ -162,7 +163,7 @@ Mock.Press(Controls.ChimeStyle, "2-tone")
 AssertEq(ChimeFile, "Chime_2tone_v1.wav", "built-in chime reused without remaking")
 dir.get = realGet
 
---*** loop: Looping pin, chime each time, time limit ***
+--*** loop: Looping pin, chime once at the start, time limit ***
 Played, PlayedFiles = 0, {}
 Controls.LoopLimit.Value = 1
 Mock.Press(Controls.PlayButton[1], true)
@@ -181,7 +182,8 @@ Assert(not Controls.Looping.Boolean, "Looping pin off")
 Assert(Controls.Status.String:find("Loop time limit"), "status says why")
 local chimes = 0
 for _, f in ipairs(PlayedFiles) do if f:find("Chime_") then chimes = chimes + 1 end end
-Assert(chimes >= 2, "the chime plays before each repeat")
+AssertEq(chimes, 1, "the chime plays once, at the start of the loop")
+Assert(#PlayedFiles >= 3, "the message repeats")
 Controls.LoopLimit.Value = 30
 Mock.Advance(2)
 
@@ -200,7 +202,7 @@ Mock.Advance(92)
 AssertEq(Played, 1, "schedule fires")
 EndClip()
 Assert(SchedPlaying, "still the scheduled announcement between plays")
-Mock.Advance(LoopGap + 0.5)
+Mock.Advance(LoopGap + LoadDelay + 0.2)
 AssertEq(Played, 2, "plays a second time")
 AssertEq(PlayedFiles[2], PlayedFiles[1], "same message")
 EndClip()

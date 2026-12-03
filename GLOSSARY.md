@@ -23,3 +23,8 @@ Plugin-specific words. General Q-SYS/Vivo terms live in the qsys-kit `reference/
 | ducker | optional pass-through: Program In -> embedded mixer -> Program Out, message mixed in, program ducked while Announcing | `Ducker` property, `Duck` mixer, `DuckLevel`, `DuckBypass`, `DuckAttack`, `DuckRelease` |
 | program audio | the music or other audio wired through the ducker to the speakers | `Program In` / `Program Out` pins |
 | message / chime volume | player gain while the message plays (Level) and while the chime plays (Chime Level); program audio has no level of its own | `Level`, `ChimeLevel`, `ClipLevel()` |
+| meeting alert | a banked message played a set time (Minutes Before) before a room's next calendar meeting, once per meeting | `Meeting Rooms` property, `Room*` controls, `CalLead` |
+| meeting room | one calendar + HID pair (1-10 per block) whose meetings get alerts | `RoomOn/RoomName/RoomCal/RoomHid/RoomMsg/RoomTest/RoomNext[k]` |
+| room announce | where a meeting alert plays: per room (its `Room N Out` pin, no duck) or all (main output with duck) | `Room Announce` property |
+| HID gate | no meeting alert while the room's HID `spk.led.off.hook` is true (a call is on); a missing HID also blocks it | `RoomHid[k]` |
+| calendar service | Microsoft 365 (Graph, one app login for all rooms) or iCal link | `CalService`, `CalTenant`, `CalClient`, `CalSecret` |

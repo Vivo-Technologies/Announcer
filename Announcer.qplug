@@ -1,4 +1,4 @@
--- Announcer  1.5.2.0
+-- Announcer  1.8.1.0
 -- Auth: PM   Client: Vivo Technologies   Date: 12/02/26
 -- Purpose: a bank of up to 50 announcements. Type each message once; the Core asks a neural voice service on the
 --   internet to speak it (Azure Speech or Google Cloud TTS, both have a free monthly allowance), saves the WAV on
@@ -9,7 +9,7 @@
 --   SchedTime, SchedDate (Text, count 10); SchedDay (Button/Toggle, count 70 = 7 per schedule, Mon..Sun);
 --   SchedNext (Text indicator, count 10); SchedPlays (Text ComboBox, count 10); SchedTest (Button, count 10);
 --   SkipDates, OneOffText, OneOffVoice (Text); Announce, Replay (Button); Clock (Text indicator, pin);
---   APIKey (write-only), KeyState, ClearKey; ChimeStyle (ComboBox), MsgChime (Toggle); LoopLimit (Knob);
+--   APIKey (write-only), KeyState, ClearKey; ChimeStyle (ComboBox), MsgChime (Toggle); MsgStyle (ComboBox), MsgDegree (Knob); LoopLimit (Knob);
 --   Looping, Announcing (Led, output pins);
 --   Service (Text ComboBox); APIKey, Region (Text); PlayerName (Text, Named player only); SlotInfo, Storage (Text
 --   indicator); Busy, Playing (Led); Status
@@ -33,7 +33,7 @@
 --   Program Out pins with the message mixed in (built-in player). While Announcing is on, Lua ramps the program
 --   inputs down by the Duck Level, so music goes straight through this block to the amp with no extra mixer.
 
-BuildVersion = "1.5.2.0"
+BuildVersion = "1.8.1.0"
 
 PluginInfo = {
   Name = "Vivo~Announcer v" .. BuildVersion,
@@ -60,6 +60,39 @@ RuleBiweekly = "Every other week on days"
 RuleDates = "On dates"
 SchedRules = {RuleDaily, RuleWeekdays, RuleWeekends, RuleWeekly, RuleBiweekly, RuleDates}
 DayLetters = {"M", "T", "W", "T", "F", "S", "S"}
+RoomPerRoom = "Announce per room (no duck)"
+RoomAll = "Announce all (with duck)"
+CalM365 = "Microsoft 365"
+CalIcal = "iCal link"
+CalServices = {CalM365, CalIcal}
+
+function RoomCount(props)
+  return props["Meeting Rooms"] and props["Meeting Rooms"].Value or 0
+end
+
+-- per-room alerts need the built-in player: its audio is routed to the room's own Room N Out pin
+function RoomOutputs(props)
+  return RoomCount(props) > 0 and props["Room Announce"] ~= nil and props["Room Announce"].Value == RoomPerRoom and
+    props["Audio Player"].Value == PlayerBuiltIn
+end
+
+-- page list: the Meetings page appears only with meeting rooms
+function PagesFor(props)
+  local t = {}
+  for _, n in ipairs(PageNames) do
+    if n == "Setup" and RoomCount(props) > 0 then
+      t[#t + 1] = "Meetings"
+    end
+    t[#t + 1] = n
+  end
+  return t
+end
+
+-- a counted control's name: "Name" when there is only one, else "Name k"
+function CtlName(base, k, count)
+  return count == 1 and base or (base .. " " .. k)
+end
+
 DuckNone = "None"
 DuckerChoices = {DuckNone, "Mono", "Stereo", "Multi-channel"}
 
@@ -97,18 +130,23 @@ function GetProperties()
     {Name = "Voice Languages", Type = "string", Value = "en,es"},
     {Name = "Ducker", Type = "enum", Choices = DuckerChoices, Value = DuckNone},
     {Name = "Ducker Channels", Type = "integer", Min = 3, Max = 16, Value = 4},
+    {Name = "Meeting Rooms", Type = "integer", Min = 0, Max = 10, Value = 0},
+    {Name = "Room Announce", Type = "enum", Choices = {RoomPerRoom, RoomAll}, Value = RoomPerRoom},
     {Name = "Debug Print", Type = "boolean", Value = false},
   }
 end
 
 function RectifyProperties(props)
   props["Ducker Channels"].IsHidden = props["Ducker"].Value ~= "Multi-channel"
+  if props["Room Announce"] then
+    props["Room Announce"].IsHidden = RoomCount(props) == 0
+  end
   return props
 end
 
 function GetPages(props)
   local pages = {}
-  for _, n in ipairs(PageNames) do
+  for _, n in ipairs(PagesFor(props)) do
     table.insert(pages, {name = n})
   end
   return pages
@@ -126,6 +164,11 @@ function GetPins(props)
   for _, sfx in ipairs(DuckChannels(props)) do
     table.insert(pins, {Name = "Program Out" .. sfx, Direction = "output"})
   end
+  if RoomOutputs(props) then
+    for k = 1, RoomCount(props) do
+      table.insert(pins, {Name = "Room " .. k .. " Out", Direction = "output"})
+    end
+  end
   return pins
 end
 
@@ -142,6 +185,11 @@ function GetComponents(props)
       n_outputs = nC, label_controls = false, crosspoint_mute = true, input_bank_strategy = 0,
       output_bank_strategy = 0}})
   end
+  -- per-room meeting alerts: the player feeds a router, output 1 = the usual path, output k+1 = Room k Out
+  if RoomOutputs(props) then
+    table.insert(comps, {Name = "Route", Type = "mixer", Properties = {n_inputs = 1, n_outputs = 1 + RoomCount(props),
+      label_controls = false, crosspoint_mute = true, input_bank_strategy = 0, output_bank_strategy = 0}})
+  end
   return comps
 end
 
@@ -150,7 +198,16 @@ function GetWiring(props)
   local chans = DuckChannels(props)
   if props["Audio Player"].Value == PlayerBuiltIn then
     -- pin is "Track 1" (read from a saved design)
-    table.insert(w, {"Player Track 1", #chans > 0 and ("Duck Input " .. (#chans + 1)) or "Audio Output"})
+    local main = #chans > 0 and ("Duck Input " .. (#chans + 1)) or "Audio Output"
+    if RoomOutputs(props) then
+      table.insert(w, {"Player Track 1", "Route Input 1"})
+      table.insert(w, {"Route Output 1", main})
+      for k = 1, RoomCount(props) do
+        table.insert(w, {"Route Output " .. (k + 1), "Room " .. k .. " Out"})
+      end
+    else
+      table.insert(w, {"Player Track 1", main})
+    end
   end
   for c, sfx in ipairs(chans) do
     table.insert(w, {"Program In" .. sfx, "Duck Input " .. c})
@@ -194,6 +251,10 @@ function GetControls(props)
   Add({Name = "Announcing", ControlType = "Indicator", IndicatorType = "Led", PinStyle = "Output", UserPin = true})
   Add({Name = "ChimeStyle", ControlType = "Text", PinStyle = "None", UserPin = false})
   Add({Name = "MsgChime", ControlType = "Button", ButtonType = "Toggle", PinStyle = "None", UserPin = false})
+  -- Azure speaking style (express-as) per message, and its strength in % (styledegree 0.1 to 2.0)
+  Add({Name = "MsgStyle", ControlType = "Text", PinStyle = "None", UserPin = false})
+  Add({Name = "MsgDegree", ControlType = "Knob", ControlUnit = "Integer", Min = 10, Max = 200, DefaultValue = 100,
+    PinStyle = "None", UserPin = false})
   Add({Name = "Region", ControlType = "Text", PinStyle = "None", UserPin = false})
   Add({Name = "LoadVoices", ControlType = "Button", ButtonType = "Trigger", PinStyle = "None", UserPin = false})
   Add({Name = "MakeChanged", ControlType = "Button", ButtonType = "Trigger", PinStyle = "None", UserPin = false})
@@ -224,6 +285,30 @@ function GetControls(props)
   -- player gain while the chime plays (Level is the gain while the message plays)
   Add({Name = "ChimeLevel", ControlType = "Knob", ControlUnit = "dB", Min = -60, Max = 10, DefaultValue = 0,
     PinStyle = "Both", UserPin = true})
+  local nR = RoomCount(props)
+  if nR > 0 then
+    Add({Name = "CalService", ControlType = "Text", PinStyle = "None", UserPin = false})
+    Add({Name = "CalTenant", ControlType = "Text", PinStyle = "None", UserPin = false})
+    Add({Name = "CalClient", ControlType = "Text", PinStyle = "None", UserPin = false})
+    Add({Name = "CalSecret", ControlType = "Text", PinStyle = "None", UserPin = false})  -- write-only, like APIKey
+    Add({Name = "CalSecretState", ControlType = "Indicator", IndicatorType = "Text", PinStyle = "None", UserPin = false})
+    Add({Name = "CalClear", ControlType = "Button", ButtonType = "Trigger", PinStyle = "None", UserPin = false})
+    Add({Name = "CalLead", ControlType = "Knob", ControlUnit = "Integer", Min = 1, Max = 60, DefaultValue = 15,
+      PinStyle = "None", UserPin = false})
+    Add({Name = "CalCheck", ControlType = "Button", ButtonType = "Trigger", PinStyle = "Input", UserPin = true})
+    Add({Name = "RoomOn", ControlType = "Button", ButtonType = "Toggle", Count = nR, PinStyle = "Both", UserPin = true})
+    Add({Name = "RoomName", ControlType = "Text", Count = nR, PinStyle = "None", UserPin = false})
+    Add({Name = "RoomCal", ControlType = "Text", Count = nR, PinStyle = "None", UserPin = false})
+    Add({Name = "RoomHid", ControlType = "Text", Count = nR, PinStyle = "None", UserPin = false})
+    Add({Name = "RoomMsg", ControlType = "Text", Count = nR, PinStyle = "None", UserPin = false})
+    Add({Name = "RoomTest", ControlType = "Button", ButtonType = "Trigger", Count = nR, PinStyle = "None", UserPin = false})
+    Add({Name = "RoomNext", ControlType = "Indicator", IndicatorType = "Text", Count = nR, PinStyle = "Output",
+      UserPin = true})
+    Add({Name = "RoomCallLed", ControlType = "Indicator", IndicatorType = "Led", Count = nR, PinStyle = "Output",
+      UserPin = true})
+    Add({Name = "RoomCall", ControlType = "Indicator", IndicatorType = "Text", Count = nR, PinStyle = "None",
+      UserPin = false})
+  end
   if #DuckChannels(props) > 0 then
     -- program level while announcing, ducking off
     Add({Name = "DuckLevel", ControlType = "Knob", ControlUnit = "dB", Min = -60, Max = 0, DefaultValue = -20,
@@ -236,16 +321,21 @@ end
 function GetControlLayout(props)
   local layout = {}
   local graphics = {}
-  local page = PageNames[props["page_index"].Value]
+  local page = PagesFor(props)[props["page_index"].Value]
   local n = props["Message Slots"].Value
   local w = 560
   local rows = (n + PlayCols - 1) // PlayCols
   local h = 440
-  if page == "Play" then
+  if page == "Messages" then
+    h = 484
+  elseif page == "Play" then
     h = 250 + rows * 40
   elseif page == "Schedule" then
     w = 680
     h = 160 + SchedCount * 76
+  elseif page == "Meetings" then
+    w = 680
+    h = 200 + RoomCount(props) * 118
   elseif page == "Setup" then
     h = (props["Audio Player"].Value == PlayerNamed and 496 or 466) + 44 + (#DuckChannels(props) > 0 and 66 or 0)
   end
@@ -304,14 +394,20 @@ function GetControlLayout(props)
     Btn("MsgChime", "Chime", "CHIME", x + 164, 258, 64, 24, accent)
     layout["MsgChime"].ButtonStyle = "Toggle"
     layout["MsgChime"].FontSize = 10
-    Btn("Make", "Make", "MAKE", x, 302, 110, 40, {60, 150, 110})
-    Btn("Play", "Play", "PLAY", x + 118, 302, 70, 40, accent)
-    Btn("Stop", "Stop", "STOP", x + 196, 302, 60, 40, {200, 60, 60})
-    Btn("Delete", "Delete", "DELETE", x + 264, 302, rw - 264, 40, {120, 70, 60})
-    Led("Busy", "Busy", x, 352, {240, 150, 40})
-    Led("Playing", "Playing", x + 80, 352, {60, 200, 110})
+    Label("Style (Azure voices)", x, 290, 228)
+    layout["MsgStyle"] = {PrettyName = "Style", Style = "ComboBox", Color = box, TextColor = fg, FontSize = 12,
+      Position = {x, 308}, Size = {228, 24}}
+    Label("Strength %", x + 236, 290, 70)
+    layout["MsgDegree"] = {PrettyName = "Style Strength", Style = "Knob", Color = accent, Position = {x + 236, 304},
+      Size = {36, 36}}
+    Btn("Make", "Make", "MAKE", x, 348, 110, 40, {60, 150, 110})
+    Btn("Play", "Play", "PLAY", x + 118, 348, 70, 40, accent)
+    Btn("Stop", "Stop", "STOP", x + 196, 348, 60, 40, {200, 60, 60})
+    Btn("Delete", "Delete", "DELETE", x + 264, 348, rw - 264, 40, {120, 70, 60})
+    Led("Busy", "Busy", x, 398, {240, 150, 40})
+    Led("Playing", "Playing", x + 80, 398, {60, 200, 110})
     layout["Storage"] = {PrettyName = "Storage", Style = "Text", Color = {22, 26, 31}, TextColor = grey, FontSize = 10,
-      HTextAlign = "Right", StrokeWidth = 0, Position = {x + 160, 352}, Size = {rw - 160, 18}}
+      HTextAlign = "Right", StrokeWidth = 0, Position = {x + 160, 398}, Size = {rw - 160, 18}}
   elseif page == "Play" then
     local bw = (w - 16 - (PlayCols - 1) * 6) // PlayCols
     for i = 1, n do
@@ -399,6 +495,82 @@ function GetControlLayout(props)
     local y = 114 + SchedCount * 76 - 6
     Label("Dates: the start date for Every other week, or a list for On dates (12/24/2026; 12/31 = every year).",
       8, y, w - 16, 10)
+  elseif page == "Meetings" then
+    local nR = RoomCount(props)
+    local y = 36
+    Label("Calendar service", 8, y + 4, 110)
+    layout["CalService"] = {PrettyName = "Meetings~Calendar Service", Style = "ComboBox", FontSize = 12,
+      Position = {120, y}, Size = {170, 24}}
+    Label("Minutes before", 304, y + 4, 90)
+    layout["CalLead"] = {PrettyName = "Meetings~Minutes Before", Style = "Knob", Color = accent, Position = {396, y - 6},
+      Size = {36, 36}}
+    Btn("CalCheck", "Meetings~Check Now", "Check now", w - 108, y, 100, 24, accent)
+    layout["CalCheck"].FontSize = 10
+    y = y + 34
+    Label("Tenant ID", 8, y + 4, 110)
+    TextBox("CalTenant", "Meetings~Tenant ID", 120, y, 220, 22)
+    layout["CalTenant"].FontSize = 10
+    Label("Client ID", 352, y + 4, 60)
+    TextBox("CalClient", "Meetings~Client ID", 414, y, w - 422, 22)
+    layout["CalClient"].FontSize = 10
+    y = y + 28
+    Label("Client secret", 8, y + 4, 110)
+    TextBox("CalSecret", "Meetings~Client Secret", 120, y, 220, 22)
+    layout["CalSecret"].FontSize = 10
+    layout["CalSecretState"] = {PrettyName = "Meetings~Secret State", Style = "Text", Color = {22, 26, 31},
+      TextColor = accent, FontSize = 10, HTextAlign = "Left", StrokeWidth = 0, Position = {352, y + 1}, Size = {w - 430, 20}}
+    Btn("CalClear", "Meetings~Clear Secret", "Clear", w - 68, y, 60, 22, {200, 60, 60})
+    layout["CalClear"].FontSize = 10
+    y = y + 28
+    Label("Microsoft 365: one app login above, a room mailbox per room. iCal link: paste each room's iCal address.",
+      8, y, w - 16, 10)
+    y = y + 18
+    Label("No alert while the room's HID shows a call (spk.led.off.hook). The HID Code Name is required.", 8, y,
+      w - 16, 10)
+    y = y + 28
+    for k = 1, nR do
+      local y0 = y + (k - 1) * 118
+      local y1 = y0 + 14   -- first row of fields (captions at y0)
+      local y2 = y0 + 56   -- second row of fields (captions at y0 + 42)
+      local y3 = y0 + 84   -- the Next line
+      table.insert(graphics, {Type = "GroupBox", Fill = {30, 35, 42}, StrokeWidth = 0, CornerRadius = 6,
+        Position = {4, y0 - 4}, Size = {w - 8, 114}})
+      table.insert(graphics, {Type = "Label", Text = tostring(k), FontSize = 14, IsBold = true, HTextAlign = "Center",
+        Color = fg, Position = {4, y1}, Size = {22, 22}})
+      local function N(base)
+        return CtlName(base, k, nR)
+      end
+      local function Cap(text, x, yy, lw)   -- a field's caption, just above it
+        table.insert(graphics, {Type = "Label", Text = text, FontSize = 10, IsBold = true, HTextAlign = "Left",
+          Color = {205, 212, 220}, Position = {x, yy}, Size = {lw, 14}})
+      end
+      Cap("Alerts", 28, y0, 46)
+      Cap("Room name", 80, y0, 140)
+      Cap("Calendar: iCal link, or room mailbox (Microsoft 365)", 226, y0, 420)
+      Btn(N("RoomOn"), "Meetings~Room " .. k .. "~On", "ON", 28, y1, 46, 22, {60, 150, 110})
+      layout[N("RoomOn")].ButtonStyle = "Toggle"
+      layout[N("RoomOn")].FontSize = 10
+      TextBox(N("RoomName"), "Meetings~Room " .. k .. "~Name", 80, y1, 140, 22)
+      layout[N("RoomName")].FontSize = 10
+      TextBox(N("RoomCal"), "Meetings~Room " .. k .. "~Calendar", 226, y1, w - 234, 22)
+      layout[N("RoomCal")].FontSize = 10
+      Cap("HID Code Name", 80, y0 + 42, 140)
+      Cap("Message to play", 226, y0 + 42, 200)
+      Cap("Call (HID off hook)", 496, y0 + 42, 160)
+      TextBox(N("RoomHid"), "Meetings~Room " .. k .. "~HID Code Name", 80, y2, 140, 22)
+      layout[N("RoomHid")].FontSize = 10
+      layout[N("RoomMsg")] = {PrettyName = "Meetings~Room " .. k .. "~Message", Style = "ComboBox", FontSize = 10,
+        Position = {226, y2}, Size = {200, 22}}
+      Btn(N("RoomTest"), "Meetings~Room " .. k .. "~Test", "TEST", 432, y2, 54, 22, accent)
+      layout[N("RoomTest")].FontSize = 10
+      layout[N("RoomCallLed")] = {PrettyName = "Meetings~Room " .. k .. "~In Call", Style = "Led", Color = {230, 60, 60},
+        Position = {496, y2 + 3}, Size = {16, 16}}
+      layout[N("RoomCall")] = {PrettyName = "Meetings~Room " .. k .. "~Call State", Style = "Text", Color = {30, 35, 42},
+        TextColor = fg, FontSize = 10, HTextAlign = "Left", StrokeWidth = 0, Position = {516, y2}, Size = {w - 524, 22}}
+      layout[N("RoomNext")] = {PrettyName = "Meetings~Room " .. k .. "~Next", Style = "Text", Color = {140, 150, 160},
+        TextColor = {0, 0, 0}, FontSize = 13, IsBold = true, HTextAlign = "Left", StrokeWidth = 0, CornerRadius = 3,
+        Position = {28, y3}, Size = {w - 36, 22}}   -- run-time Color sets the bar: green / amber / grey
+    end
   elseif page == "Setup" then
     local y = 36
     Label("Voice service", 8, y + 4, 130)
@@ -473,6 +645,18 @@ function GetControlLayout(props)
       y = y + 16
     end
   end
+  -- input boxes (drop-downs, lists, typed text) take Designer's own theme colours, so their text and the drop-down
+  -- search box read in light and dark mode alike (a fixed light text colour came out white on white in dark mode).
+  -- Read-only lines (Status, Slot Info, Key State, Storage, Core Time, Next play) keep their colours.
+  local display = {Status = true, SlotInfo = true, KeyState = true, Storage = true, Clock = true, CalSecretState = true}
+  for name, c in pairs(layout) do
+    local input = c.Style == "ComboBox" or c.Style == "ListBox" or
+      (c.Style == "Text" and not display[name] and not name:find("^SchedNext") and not name:find("^RoomNext") and not name:find("^RoomCall"))
+    if input then
+      c.Color = nil
+      c.TextColor = nil
+    end
+  end
   return layout, graphics
 end
 
@@ -495,13 +679,23 @@ if Controls then
   LoopColor = "#E03030"     -- looping button, blink on
   LoopColorOff = "#2C323A"  -- looping button, blink off
   LoopLegend = "Press to Stop"
+  HoldColor = "#D08A20"     -- a held button while it counts down to looping
+  HoldTick = 0.1            -- seconds between countdown updates
   DuckLead = 0.5            -- Announcing goes on this long before the first sound (lets a ducker pull music down)
   DuckTail = 0.5            -- and stays on this long after the last
   DuckAttack = 0.4          -- seconds the ducker takes to pull the program down (inside DuckLead)
   DuckRelease = 1.0         -- seconds it takes to bring the program back
   DuckChans = #DuckChannels(Properties)
   DuckMsgIn = (DuckChans > 0 and PlayerMode == PlayerBuiltIn) and DuckChans + 1 or nil
-  ChimeGap = 0.3            -- seconds between the chime and the message
+  RoomsN = RoomCount(Properties)
+  RoomRoute = RoomOutputs(Properties)   -- per-room alerts go out Room N Out (else through the main path)
+  CalPoll = 300             -- seconds between calendar checks
+  CalWindow = 24 * 3600     -- how far ahead to look
+  LateMin = 120             -- a meeting found late still gets its alert if at least this many seconds remain
+  IcsStep = 25              -- iCal entries handled per event (keeps a big calendar inside the execution limit)
+  LoadDelay = 0.6           -- seconds from a new filename to play: the Core's player needs ~0.3 s, so double it.
+                            -- With exactly 0.3 s, timer jitter silently lost plays (the old "OK" status hid it)
+  ChimeGap = LoadDelay      -- seconds between the chime and the message
   ChimeNone = "None"
   ChimeBuiltIn = {["2-tone"] = 2, ["3-tone"] = 3, ["4-tone"] = 4}
   ChimeNotes = {[2] = {783.99, 659.25}, [3] = {523.25, 659.25, 783.99}, [4] = {392.00, 523.25, 659.25, 783.99}}
@@ -516,19 +710,27 @@ if Controls then
   DefaultVoice = {[ServiceAzure] = "en-US-AvaMultilingualNeural", [ServiceGoogle] = "en-US-Chirp3-HD-Aoede"}
   -- built-in voice lists {label, id}; Load Voices replaces them with the service's full list
   BuiltInVoices = {
-    [ServiceAzure] = {
-      {"Ava (US, female)", "en-US-AvaMultilingualNeural"},
-      {"Andrew (US, male)", "en-US-AndrewMultilingualNeural"},
-      {"Emma (US, female)", "en-US-EmmaMultilingualNeural"},
-      {"Brian (US, male)", "en-US-BrianMultilingualNeural"},
-      {"Jenny (US, female)", "en-US-JennyNeural"},
-      {"Guy (US, male)", "en-US-GuyNeural"},
-      {"Sonia (UK, female)", "en-GB-SoniaNeural"},
-      {"Ryan (UK, male)", "en-GB-RyanNeural"},
-      {"Natasha (AU, female)", "en-AU-NatashaNeural"},
-      {"William (AU, male)", "en-AU-WilliamNeural"},
-      {"Dalia (Spanish MX, female)", "es-MX-DaliaNeural"},
-      {"Jorge (Spanish MX, male)", "es-MX-JorgeNeural"},
+    [ServiceAzure] = {   -- third field: the voice's styles (Microsoft's voice table); {} = none
+      {"Ava (US, female)", "en-US-AvaMultilingualNeural", {}},
+      {"Andrew (US, male, 2 styles)", "en-US-AndrewMultilingualNeural", {"empathetic", "relieved"}},
+      {"Emma (US, female)", "en-US-EmmaMultilingualNeural", {}},
+      {"Brian (US, male)", "en-US-BrianMultilingualNeural", {}},
+      {"Jenny (US, female, 14 styles)", "en-US-JennyNeural", {"assistant", "chat", "customerservice", "newscast",
+        "angry", "cheerful", "sad", "excited", "friendly", "terrified", "shouting", "unfriendly", "whispering",
+        "hopeful"}},
+      {"Guy (US, male, 11 styles)", "en-US-GuyNeural", {"newscast", "angry", "cheerful", "sad", "excited", "friendly",
+        "terrified", "shouting", "unfriendly", "whispering", "hopeful"}},
+      {"Aria (US, female, 16 styles)", "en-US-AriaNeural", {"chat", "customerservice", "empathetic",
+        "narration-professional", "newscast-casual", "newscast-formal", "angry", "cheerful", "sad", "excited",
+        "friendly", "terrified", "shouting", "unfriendly", "whispering", "hopeful"}},
+      {"Davis (US, male, 11 styles)", "en-US-DavisNeural", {"chat", "angry", "cheerful", "sad", "excited", "friendly",
+        "terrified", "shouting", "unfriendly", "whispering", "hopeful"}},
+      {"Sonia (UK, female, 2 styles)", "en-GB-SoniaNeural", {"cheerful", "sad"}},
+      {"Ryan (UK, male, 4 styles)", "en-GB-RyanNeural", {"chat", "cheerful", "sad", "whispering"}},
+      {"Natasha (AU, female)", "en-AU-NatashaNeural", {}},
+      {"William (AU, male)", "en-AU-WilliamNeural", {}},
+      {"Dalia (Spanish MX, female, 3 styles)", "es-MX-DaliaNeural", {"cheerful", "sad", "whispering"}},
+      {"Jorge (Spanish MX, male, 5 styles)", "es-MX-JorgeNeural", {"chat", "cheerful", "excited", "sad", "whispering"}},
     },
     [ServiceGoogle] = {
       {"Aoede (US, female, Chirp 3 HD)", "en-US-Chirp3-HD-Aoede"},
@@ -551,6 +753,9 @@ if Controls then
   ChimeSecs = 0
   ChimeGen = nil     -- built-in chime being made {n, notes, idx, total, parts, name}
   ApiKey = ""        -- the voice service key: never written to a control, a log or Status
+  CalSecret = ""     -- the Microsoft 365 client secret: same rules as ApiKey
+  CalToken = nil     -- Microsoft 365 access token (memory only)
+  CalTokenExp = 0
   BankExtra = {}     -- saved slots above the Message Slots property (kept, not shown)
   BankLocked = false -- messages.json could not be read: never save over it
   LoopStarted = 0
@@ -580,20 +785,29 @@ if Controls then
   LastRecalc = 0
   ClockText = ""
   PollTimer = Timer.New()
-  HoldTimer = Timer.New()
   ScheduleTimer = Timer.New()
   LoopTimer = Timer.New()
   BlinkTimer = Timer.New()
+  HoldTickTimer = Timer.New()   -- counts down on a held Play button
   DeleteTimer = Timer.New()
 
   -- every log line and Status text goes through Redact so the API key can never be shown
   function Redact(text)
     text = tostring(text)
-    if #ApiKey >= 3 then
-      local a, b = text:find(ApiKey, 1, true)
-      while a do
-        text = text:sub(1, a - 1) .. "***" .. text:sub(b + 1)
-        a, b = text:find(ApiKey, a + 3, true)
+    local secrets = {ApiKey, CalSecret or "", CalToken or ""}
+    for _, r in ipairs(Rooms or {}) do   -- iCal links hold an email address and a private token
+      if r.cal and IsLink(r.cal) then
+        secrets[#secrets + 1] = r.cal
+        secrets[#secrets + 1] = r.cal:gsub("^webcal://", "https://")
+      end
+    end
+    for _, secret in ipairs(secrets) do
+      if #secret >= 3 then
+        local a, b = text:find(secret, 1, true)
+        while a do
+          text = text:sub(1, a - 1) .. "***" .. text:sub(b + 1)
+          a, b = text:find(secret, a + 3, true)
+        end
       end
     end
     return text
@@ -615,6 +829,13 @@ if Controls then
 
   -- 0 OK, 1 compromised, 2 fault, 3 not present, 5 initializing
   function SetStatus(code, text)
+    if System.IsEmulating and tostring(text):find("Emulate cannot save", 1, true) then
+      if EmulateWarned then   -- said once already: every edit would otherwise raise a fault
+        return
+      end
+      EmulateWarned = true
+      code = 1
+    end
     -- a missing ducker control may mean silent program audio: an OK status never hides it
     if code == 0 and DuckMissing and DuckMissing[1] then
       code = 2
@@ -706,7 +927,8 @@ if Controls then
       return "draft"
     end
     local d = m.made or {}
-    if d.text ~= m.text or d.voice ~= m.voice or d.rate ~= m.rate then
+    if d.text ~= m.text or d.voice ~= m.voice or d.rate ~= m.rate or (d.style or "") ~= (m.style or "")
+      or (d.degree or 100) ~= (m.degree or 100) then
       return "changed"
     end
     return "made"
@@ -757,8 +979,14 @@ if Controls then
     return string.format("%.1f MB", bytes / 1048576)
   end
 
-  -- cfg = {service, key, region}; returns {Url, Headers, Data} or nil, error
-  function BuildRequest(cfg, text, voiceId, rate)
+  -- Azure style names are plain words like "cheerful" or "narration-professional"
+  function ValidStyle(st)
+    return type(st) == "string" and #st <= 40 and st:match("^[%a][%w%-_]*$") ~= nil
+  end
+
+  -- cfg = {service, key, region}; style / degree (10-200 %) apply to Azure only
+  -- returns {Url, Headers, Data} or nil, error
+  function BuildRequest(cfg, text, voiceId, rate, style, degree)
     local key = Trim(cfg.key)
     if not ValidVoice(voiceId) then
       return nil, "Voice '" .. tostring(voiceId) .. "' is not a valid voice name"
@@ -775,6 +1003,16 @@ if Controls then
       if rate ~= 100 then
         body = "<prosody rate='" .. string.format("%+d%%", rate - 100) .. "'>" .. body .. "</prosody>"
       end
+      local ns = ""
+      if style and style ~= "" then
+        if not ValidStyle(style) then
+          return nil, "Style '" .. tostring(style) .. "' is not a valid style name"
+        end
+        local dg = math.max(10, math.min(200, math.tointeger(degree) or 100))
+        ns = " xmlns:mstts='https://www.w3.org/2001/mstts'"
+        body = "<mstts:express-as style='" .. style .. "'"
+          .. (dg ~= 100 and string.format(" styledegree='%.2f'", dg / 100) or "") .. ">" .. body .. "</mstts:express-as>"
+      end
       return {
         Url = "https://" .. region .. ".tts.speech.microsoft.com/cognitiveservices/v1",
         Headers = {
@@ -783,7 +1021,7 @@ if Controls then
           ["X-Microsoft-OutputFormat"] = "riff-48khz-16bit-mono-pcm",
           ["User-Agent"] = "VivoAnnouncer",
         },
-        Data = "<speak version='1.0' xml:lang='" .. LangOf(voiceId) .. "'><voice name='" .. voiceId .. "'>"
+        Data = "<speak version='1.0'" .. ns .. " xml:lang='" .. LangOf(voiceId) .. "'><voice name='" .. voiceId .. "'>"
           .. body .. "</voice></speak>",
       }
     elseif cfg.service == ServiceGoogle then
@@ -808,8 +1046,10 @@ if Controls then
     return type(r) == "string" and r:match("^[a-z0-9]+$") ~= nil
   end
 
+  -- letters, digits, dashes, and the colon of Azure Dragon HD names (en-US-Ava:DragonHDLatestNeural); never quotes
+  -- or brackets, since the name goes into the SSML as is
   function ValidVoice(v)
-    return type(v) == "string" and v:match("^[%w%-]+$") ~= nil
+    return type(v) == "string" and v:match("^[%w%-:]+$") ~= nil
   end
 
   -- short printable error text from a reply body
@@ -867,22 +1107,31 @@ if Controls then
     end
     local out = {}
     local seen = {}
-    local function Add(label, id)
+    local function Add(label, id, styles)
       if seen[label] then
         label = label .. " " .. id
       end
       seen[label] = true
-      table.insert(out, {label, id})
+      table.insert(out, {label, id, styles})
     end
     if service == ServiceAzure then
       for _, v in ipairs(j) do
         local loc = type(v) == "table" and v.Locale
         if type(loc) == "string" and langs[loc:sub(1, 2)] and type(v.ShortName) == "string" and #out < 400 then
           local nm = tostring(v.LocalName or v.DisplayName or v.ShortName)
-          if v.ShortName:find("Multilingual", 1, true) and not nm:find("Multilingual", 1, true) then
+          if v.ShortName:find(":DragonHD", 1, true) then
+            nm = nm .. " Dragon HD"   -- otherwise it shares its label with the standard voice of the same name
+          elseif v.ShortName:find("Multilingual", 1, true) and not nm:find("Multilingual", 1, true) then
             nm = nm .. " Multilingual"
           end
-          Add(nm .. " (" .. loc .. ", " .. tostring(v.Gender or "?") .. ")", v.ShortName)
+          local styles = {}
+          for _, st in ipairs(type(v.StyleList) == "table" and v.StyleList or {}) do
+            if ValidStyle(st) and #styles < 60 then
+              styles[#styles + 1] = st
+            end
+          end
+          Add(nm .. " (" .. loc .. ", " .. tostring(v.Gender or "?") .. (#styles > 0 and (", " .. #styles
+            .. " styles") or "") .. ")", v.ShortName, styles)
         end
       end
     else
@@ -922,16 +1171,44 @@ if Controls then
     return d
   end
 
-  function FsWrite(path, data)
-    pcall(function()
-      if dir.get(Folder) == nil then
-        dir.create(Folder)
+  -- make media/Audio/Announcements one level at a time: dir.create makes one level only, and a fresh Core or
+  -- Emulate may have no media/Audio yet. A missing folder can list as nil or as an empty table, so each level is
+  -- looked for by name in its parent's listing.
+  FolderReady = false
+  function EnsureFolder()
+    if FolderReady then
+      return
+    end
+    local parent = "media"
+    for part in Folder:gsub("^media/", ""):gmatch("[^/]+") do
+      local path = parent .. "/" .. part
+      local ok, list = pcall(dir.get, parent)
+      local found = false
+      for _, f in ipairs(ok and type(list) == "table" and list or {}) do
+        if type(f) == "table" and f.name == part and f.type == "directory" then
+          found = true
+        end
       end
-    end)
+      if not found then
+        local made, err = pcall(dir.create, path)
+        print("Making folder " .. path .. (made and "" or (": failed, " .. tostring(err))))
+      end
+      parent = path
+    end
+  end
+
+  function FsWrite(path, data)
+    EnsureFolder()
     local fh, e = io.open(path, "wb")
     if not fh then
-      return false, tostring(e)
+      FolderReady = false
+      if System.IsEmulating then   -- Emulate may have no writable media drive: say so plainly
+        return false, "Emulate cannot save to the media drive, so this is kept only until Emulate stops. " ..
+          "Run on a Core to keep it"
+      end
+      return false, tostring(e) .. " (" .. path .. ")"
     end
+    FolderReady = true
     local ok, werr = fh:write(data)
     local closed, cerr = fh:close()
     if not ok or closed == false or closed == nil and cerr then
@@ -976,7 +1253,7 @@ if Controls then
 
   --*** Bank (media/Audio/Announcements/messages.json) and settings (settings.json) ***
   function NewSlot()
-    return {name = "", text = "", voice = "", rate = 100, chime = true}
+    return {name = "", text = "", voice = "", rate = 100, chime = true, style = "", degree = 100}
   end
 
   function LoadBank()
@@ -997,13 +1274,16 @@ if Controls then
         m.voice = type(s.voice) == "string" and s.voice or ""
         m.rate = math.tointeger(s.rate) or 100
         m.chime = s.chime ~= false
+        m.style = ValidStyle(s.style) and s.style or ""
+        m.degree = math.max(10, math.min(200, math.tointeger(s.degree) or 100))
         if type(s.file) == "string" and s.file:match("^Msg%d+_%x+%.wav$") then
           m.file = s.file
           m.secs = tonumber(s.secs) or 0
           m.bytes = math.tointeger(s.bytes) or 0
           m.date = type(s.date) == "string" and s.date or ""
           local d = type(s.made) == "table" and s.made or {}
-          m.made = {text = d.text, voice = d.voice, rate = math.tointeger(d.rate), service = d.service}
+          m.made = {text = d.text, voice = d.voice, rate = math.tointeger(d.rate), service = d.service,
+            style = type(d.style) == "string" and d.style or nil, degree = math.tointeger(d.degree)}
         end
       end
       Bank[i] = m
@@ -1051,7 +1331,8 @@ if Controls then
     local list = {}
     for i = 1, Slots do
       local m = Bank[i]
-      list[i] = {name = m.name, text = m.text, voice = m.voice, rate = m.rate, chime = m.chime, file = m.file,
+      list[i] = {name = m.name, text = m.text, voice = m.voice, rate = m.rate, chime = m.chime, style = m.style,
+        degree = m.degree, file = m.file,
         secs = m.secs, bytes = m.bytes, date = m.date, made = m.made}
     end
     for _, e in ipairs(BankExtra) do
@@ -1089,6 +1370,9 @@ if Controls then
       if type(j.key) == "string" then
         ApiKey = Trim(j.key)
       end
+      if type(j.calSecret) == "string" then
+        CalSecret = Trim(j.calSecret)
+      end
       if j.levels == nil then   -- this Core ran 1.4 or older, where the chime played at Level: keep it so once
         Controls.ChimeLevel.Value = Controls.Level.Value
         LevelsMigrated = true
@@ -1108,7 +1392,7 @@ if Controls then
   function SaveSettings()
     local ok, err = SafeWrite(Folder .. "/settings.json", rapidjson.encode({service = Controls.Service.String,
       key = ApiKey, region = Controls.Region.String, chime = Controls.ChimeStyle.String, oneoff = OneOff,
-      levels = 1}))   -- levels: Chime Level exists (1.5+); its absence triggers the one-time move above
+      levels = 1, calSecret = CalSecret ~= "" and CalSecret or nil}))   -- levels: Chime Level exists (1.5+); its absence triggers the one-time move above
     if not ok then
       SetStatus(2, "Cannot save settings.json: " .. tostring(err))
     end
@@ -1170,6 +1454,1166 @@ if Controls then
       local g = PlayerCtl(p, "gain")
       if g then
         g.Value = ClipLevel()
+      end
+    end
+  end
+
+  --*** Meeting alerts: rooms, HID gate, routing ***
+  Rooms = {}          -- Rooms[k] = {events = {{start, key}}, alerted = {key = true}, info = text}
+  CalQueue = {}       -- rooms waiting for a calendar check (one request at a time)
+  CalBusy = false
+  CalBusySince = 0
+  CalRoom = nil
+  CalReq = 0          -- numbers each calendar request; a late reply to an old one is ignored
+  CalLastCheck = -1e9
+
+  function RC(base, k)   -- a room control (a single control when there is one room)
+    return RoomsN == 1 and Controls[base] or Controls[base][k]
+  end
+
+  function RoomLabel(k)
+    local n = Trim(RC("RoomName", k).String)
+    return "Room " .. k .. (n ~= "" and (" (" .. n .. ")") or "")
+  end
+
+  function RoomSlot(k)
+    local i = SlotOfEntry(RC("RoomMsg", k).String)
+    return i and Bank[i] and i or nil
+  end
+
+  function RoomInfo(k, text)
+    text = tostring(text)
+    if #text > 70 then   -- the bar fits about 75 bold characters; the full error is on Status
+      text = text:sub(1, 64) .. "... (see Status)"
+    end
+    Rooms[k].info = text
+    ShowRoomNext(k)
+  end
+
+  -- the room's HID: a cached component (looked up again when the name changes, or every 10 s while missing)
+  HidCache = {}
+  function RoomHidCtl(k)
+    local name = Trim(RC("RoomHid", k).String)
+    if name == "" then
+      HidCache[k] = nil
+      return nil, "none"
+    end
+    local c = HidCache[k]
+    local now = Clock()
+    if not c or c.name ~= name or (c.ctl == nil and now - c.t >= 10) then
+      c = {name = name, t = now}
+      local ok, comp = pcall(Component.New, name)
+      if ok and comp ~= nil then
+        local ok2, ctl = pcall(function() return comp["spk.led.off.hook"] end)
+        c.ctl = ok2 and ctl or nil
+        c.why = c.ctl == nil and "nohook" or nil
+      else
+        c.why = "missing"
+      end
+      HidCache[k] = c
+    end
+    return c.ctl, c.why
+  end
+
+  -- "ok" (not in a call), "call", "none" (no HID Code Name), "missing" (not found), "nohook" (wrong component)
+  function RoomCallState(k)
+    local ctl, why = RoomHidCtl(k)
+    if not ctl then
+      return why
+    end
+    local ok, on = pcall(function() return ctl.Boolean end)
+    return (ok and on == true) and "call" or "ok"
+  end
+
+  CallText = {ok = "Not in a call", call = "In a call: alert skipped", none = "No HID set: no alerts",
+    missing = "HID not found: no alerts", nohook = "Not an HID: no alerts"}
+
+  function ShowCall(k)
+    local st = RoomCallState(k)
+    local r = Rooms[k]
+    local t = CallText[st]
+    local c = RC("RoomCall", k)
+    local col = (st == "ok" or st == "call") and "#1E232A" or "#7A4A00"
+    if c.String ~= t then
+      c.String = t
+    end
+    if c.Color ~= col then
+      c.Color = col
+    end
+    local led = RC("RoomCallLed", k)
+    if led.Boolean ~= (st == "call") then
+      led.Boolean = st == "call"
+    end
+    if r and r.call ~= st then
+      r.call = st
+      ShowRoomNext(k)
+    end
+    return st
+  end
+
+  -- the next meeting still to come, and its alert time: green when the alert will play, amber when it won't
+  function ShowRoomNext(k)
+    local r = Rooms[k]
+    local now = Clock()
+    local nxt
+    for _, e in ipairs(r.events) do
+      if e.start > now and (not nxt or e.start < nxt.start) then
+        nxt = e
+      end
+    end
+    local t
+    local color = "#46C878"   -- green bar: the alert will play (black text)
+    local noHid = r.call ~= nil and r.call ~= "ok" and r.call ~= "call"
+    if not RC("RoomOn", k).Boolean then
+      t = "Alerts off"
+      color = "#8C96A0"
+    elseif r.info then
+      t = r.info
+      color = "#FFB040"
+    elseif nxt then
+      local res = r.result[nxt.key] or (r.alerted[nxt.key] and "played")
+      t = "Next meeting " .. WhenText(nxt.start) .. (res and ("   Alert " .. res) or
+        ("   Alert at " .. TimeTextOf(nxt.start - MeetingLead())))
+      if res and res:find("^skipped") then
+        color = "#FFB040"
+      elseif noHid then
+        t = t .. "   NO HID: will not play"
+        color = "#FFB040"
+      elseif not RoomSlot(k) then
+        t = t .. "   NO MESSAGE picked"
+        color = "#FFB040"
+      end
+    elseif r.checked then
+      t = "No meetings in the next 24 h"
+      color = "#8C96A0"
+    else
+      t = "Not checked yet: press Check now"
+      color = "#8C96A0"
+    end
+    r.shownAt = now
+    local c = RC("RoomNext", k)
+    if c.String ~= t then
+      c.String = t
+    end
+    if c.Color ~= color then
+      c.Color = color
+    end
+  end
+
+  function TimeTextOf(at)
+    local d = os.date("*t", at)
+    return TimeText(d.hour * 60 + d.min)
+  end
+
+  function MeetingLead()
+    return math.max(1, math.min(60, math.floor((tonumber(Controls.CalLead.Value) or 15) + 0.5))) * 60
+  end
+
+  -- true when the room's HID says a call is on; nil + reason when it can't be read (then no alert)
+  function RoomInCall(k)
+    local name = Trim(RC("RoomHid", k).String)
+    HidCache[k] = nil   -- a play always looks the component up fresh
+    local st = ShowCall(k)
+    if st == "none" then
+      return nil, "for meeting alerts, the HID component is required"
+    elseif st == "missing" then
+      return nil, "for meeting alerts, the HID component is required ('" .. name .. "' not found)"
+    elseif st == "nohook" then
+      return nil, "for meeting alerts, the HID component is required ('" .. name .. "' has no spk.led.off.hook)"
+    end
+    return st == "call"
+  end
+
+  -- play a room's alert now (test = the TEST button); the HID gate applies every time
+  -- key: the meeting this alert is for (nil for TEST); its outcome is shown on the room's Next line
+  function PlayMeeting(k, slot, test, key)
+    local label = RoomLabel(k)
+    local function Result(text)
+      if key then
+        Rooms[k].result[key] = text
+        ShowRoomNext(k)
+      end
+    end
+    if not test and not RC("RoomOn", k).Boolean then
+      Result("skipped: alerts off")
+      return SkipDone()
+    end
+    slot = slot or RoomSlot(k)
+    local m = slot and Bank[slot]
+    -- a skipped alert lets the next waiting announcement go (nothing else would start it)
+    local function Skip()
+      SkipDone()
+    end
+    if not (m and m.file) then
+      SetStatus(1, label .. ": meeting alert skipped, pick a made message")
+      Result("skipped: no message")
+      return Skip()
+    end
+    local inCall, why = RoomInCall(k)
+    if inCall == nil then
+      SetStatus(1, label .. ": " .. why)
+      Result("skipped: no HID")
+      return Skip()
+    end
+    if inCall then
+      SetStatus(0, label .. ": in meeting, skipping meeting alert")
+      Result("skipped: in a call")
+      return Skip()
+    end
+    Result("played")
+    print(label .. (test and " (TEST)" or "") .. ": meeting alert, message " .. slot)
+    SchedPlaying = PlayFile(m.file, "meeting alert for " .. label, m.secs, m.chime ~= false, 1,
+      RoomRoute and k or nil) == true
+  end
+
+  function FireMeeting(k, key)
+    local slot = RoomSlot(k)
+    if SchedPlaying or LoopSlot or Controls.Playing.Boolean or Controls.Announcing.Boolean then
+      table.insert(SchedQueue, {room = k, slot = slot, t = Clock(), key = key})
+      if key then
+        Rooms[k].result[key] = "waiting its turn"
+      end
+      ShowRoomNext(k)
+      return
+    end
+    PlayMeeting(k, slot, false, key)
+  end
+
+  -- once a second (from ScheduleTick): calendar checks, and any alert that is due
+  function MeetingTick(now)
+    if RoomsN == 0 then
+      return
+    end
+    if CalBusy and now - CalBusySince > 2 * HttpTimeout + 30 then   -- a reply that never came, or an error
+      print("Calendar check of room " .. tostring(CalRoom) .. " gave no answer; checking again")
+      CalBusy = false
+      CalReq = CalReq + 1
+      CalLastCheck = -1e9
+    end
+    if not CalBusy and (now - CalLastCheck >= CalPoll or now < CalLastCheck) then
+      CheckCalendars()
+    end
+    local lead = MeetingLead()
+    local late = math.min(LateMin, lead - 30)   -- with a short lead time the alert still has a window
+    local fired = false
+    for k = 1, RoomsN do
+      local r = Rooms[k]
+      if RC("RoomOn", k).Boolean then
+        for _, e in ipairs(r.events) do
+          if not r.alerted[e.key] and now >= e.start - lead and e.start - now >= late then
+            r.alerted[e.key] = true
+            fired = true
+            FireMeeting(k, e.key)
+          end
+        end
+      end
+      ShowCall(k)
+      if now - (r.shownAt or 0) >= 30 or now < (r.shownAt or 0) then
+        ShowRoomNext(k)
+      end
+    end
+    if fired then
+      SaveRooms()   -- remembers what was alerted, so a restart does not alert again
+    end
+  end
+
+  --*** Meeting alerts: routing (per-room mode) ***
+  RouteMissing = {}
+  RouteCache = {}
+  RouteBlock = {name = "Route"}
+  RouteTarget = nil
+
+  function RouteCtl(name)
+    local c = RouteCache[name]
+    if c == nil and not RouteMissing[name] then
+      RouteBlock.obj = _G["Route"]
+      c = PlayerCtl(RouteBlock, name)
+      if c == nil then
+        RouteMissing[name] = true
+        print("Room router control Route." .. name .. " not found")
+      else
+        RouteCache[name] = c
+      end
+    end
+    return c
+  end
+
+  function RouteSet(name, value)
+    local c = RouteCtl(name)
+    if c == nil then
+      return
+    end
+    if type(value) == "boolean" then
+      c.Boolean = value
+    else
+      c.Value = value
+    end
+  end
+
+  -- room = nil: output 1 (the usual path) only; room = k: output k+1 (Room k Out) only
+  function SetRoute(room)
+    RouteTarget = room
+    if not RoomRoute then
+      return
+    end
+    local open = room and (room + 1) or 1
+    for o = 1, RoomsN + 1 do
+      RouteSet("input.1.output." .. o .. ".mute", o ~= open)
+    end
+  end
+
+  function RouteInit()
+    if not RoomRoute then
+      return
+    end
+    RouteSet("input.1.gain", 0)
+    RouteSet("input.1.mute", false)
+    for o = 1, RoomsN + 1 do
+      RouteSet("input.1.output." .. o .. ".gain", 0)
+      RouteSet("output." .. o .. ".gain", 0)
+      RouteSet("output." .. o .. ".mute", false)
+    end
+    SetRoute(RouteTarget)
+  end
+
+  --*** Meeting alerts: calendar times ***
+  -- seconds since 1970 for a UTC wall-clock time (os.time reads a table as local time)
+  function UtcEpoch(y, mo, d, h, mi, sec)
+    -- days from 1970-01-01 for a civil date (no time zone or DST involved; Howard Hinnant's algorithm)
+    y = mo <= 2 and y - 1 or y
+    local era = (y >= 0 and y or y - 399) // 400
+    local yoe = y - era * 400
+    local doy = (153 * (mo > 2 and mo - 3 or mo + 9) + 2) // 5 + d - 1
+    local doe = yoe * 365 + yoe // 4 - yoe // 100 + doy
+    local days = era * 146097 + doe - 719468
+    return days * 86400 + h * 3600 + mi * 60 + (sec or 0)
+  end
+
+  function IsoUtc(at)
+    return os.date("!%Y-%m-%dT%H:%M:%SZ", at)
+  end
+
+  --*** Meeting alerts: Microsoft 365 (Graph) ***
+  function ValidMailbox(m)
+    return type(m) == "string" and m:match("^[%w%.%-_+']+@[%w%.%-]+%.[%a]+$") ~= nil
+  end
+
+  function ValidGuidish(t)
+    return type(t) == "string" and t:match("^[%w%.%-]+$") ~= nil
+  end
+
+  function GraphToken(done)
+    local tenant, client = Trim(Controls.CalTenant.String), Trim(Controls.CalClient.String)
+    if not (ValidGuidish(tenant) and ValidGuidish(client)) or CalSecret == "" then
+      return done(nil, "set the Tenant ID, Client ID and Client secret on the Meetings page")
+    end
+    if CalToken and Clock() < CalTokenExp - 60 then
+      return done(CalToken)
+    end
+    local body = "client_id=" .. HttpClient.EncodeString(client) .. "&client_secret=" .. HttpClient.EncodeString(CalSecret) ..
+      "&scope=" .. HttpClient.EncodeString("https://graph.microsoft.com/.default") .. "&grant_type=client_credentials"
+    HttpClient.Upload({Url = "https://login.microsoftonline.com/" .. tenant .. "/oauth2/v2.0/token", Method = "POST",
+      Headers = {["Content-Type"] = "application/x-www-form-urlencoded"}, Data = body, Timeout = HttpTimeout,
+      EventHandler = SafeHandler(done, function(t, code, data, err)
+        local j = code == 200 and rapidjson.decode(data or "") or nil
+        if type(j) == "table" and type(j.access_token) == "string" then
+          CalToken = j.access_token
+          CalTokenExp = Clock() + (tonumber(j.expires_in) or 3600)
+          return done(CalToken)
+        end
+        local e = type(j) == "table" and (j.error_description or j.error) or nil
+        if not e then
+          local jj = rapidjson.decode(data or "")
+          e = type(jj) == "table" and (jj.error_description or jj.error) or (err or ("HTTP " .. tostring(code)))
+        end
+        done(nil, "Microsoft 365 login failed: " .. Redact(tostring(e):sub(1, 160)))
+      end)})
+  end
+
+  -- Graph calendarView JSON -> {{start, key}} (all-day, cancelled and Free entries left out)
+  function ParseGraph(data)
+    local j = rapidjson.decode(data or "")
+    if type(j) ~= "table" or type(j.value) ~= "table" then
+      return nil
+    end
+    local out = {}
+    for _, v in ipairs(j.value) do
+      if type(v) == "table" and not v.isAllDay and not v.isCancelled and v.showAs ~= "free" then
+        local dt = type(v.start) == "table" and v.start.dateTime
+        local y, mo, d, h, mi, sec = tostring(dt or ""):match("^(%d+)%-(%d+)%-(%d+)T(%d+):(%d+):(%d+)")
+        if y then
+          local at = UtcEpoch(tonumber(y), tonumber(mo), tonumber(d), tonumber(h), tonumber(mi), tonumber(sec))
+          out[#out + 1] = {start = at, key = tostring(v.id or "") .. "|" .. at}
+        end
+      end
+    end
+    return out
+  end
+
+  function FetchGraph(k, mailbox, done, retried)
+    GraphToken(function(token, err)
+      if not token then
+        return done(nil, err)
+      end
+      local now = Clock()
+      local url = "https://graph.microsoft.com/v1.0/users/" .. HttpClient.EncodeString(mailbox) ..
+        "/calendarView?startDateTime=" .. IsoUtc(now - 3600) .. "&endDateTime=" .. IsoUtc(now + CalWindow) ..
+        "&$select=start,isAllDay,isCancelled,showAs&$top=100"
+      HttpClient.Download({Url = url, Timeout = HttpTimeout,
+        Headers = {Authorization = "Bearer " .. token, Prefer = 'outlook.timezone="UTC"'},
+        EventHandler = SafeHandler(done, function(t, code, data, e)
+          if code == 401 and not retried then   -- token expired early: one fresh login
+            CalToken = nil
+            return FetchGraph(k, mailbox, done, true)
+          end
+          if code ~= 200 then
+            local j = rapidjson.decode(data or "")
+            local msg = type(j) == "table" and type(j.error) == "table" and j.error.message or (e or "")
+            return done(nil, "calendar " .. tostring(code) .. " " .. Redact(tostring(msg):sub(1, 120)))
+          end
+          local list = ParseGraph(data)
+          if not list then
+            return done(nil, "calendar reply not understood")
+          end
+          done(list)
+        end)})
+    end)
+  end
+
+  --*** Meeting alerts: iCal (ICS) ***
+  DayCodes = {SU = 1, MO = 2, TU = 3, WE = 4, TH = 5, FR = 6, SA = 7}   -- os.date wday numbers
+
+  --*** iCal time zones ***
+  -- A meeting's time is wall-clock time in its TZID zone, often the ORGANIZER's zone (a Denver organizer's 9:30 is
+  -- 11:30 in New York). Zones come from the file's VTIMEZONE blocks, else a built-in US table, else the Core's zone.
+  -- zone: nil = the Core's own zone (floating), "UTC", or {std = rule, dst = rule|nil};
+  -- rule = {off = seconds east of UTC, mon, nth (1..5, -1 = last), wd (1 = Sunday), secs = wall time of the change}
+
+  -- wall-clock fields as if UTC -> seconds; month and day may overflow (month 13, day 0 or 40)
+  function FloatTime(y, mo, d, h, mi, sec)
+    y = y + (mo - 1) // 12
+    mo = (mo - 1) % 12 + 1
+    return UtcEpoch(y, mo, 1, 0, 0, 0) + (d - 1) * 86400 + (h or 0) * 3600 + (mi or 0) * 60 + (sec or 0)
+  end
+
+  -- the wall time (as float seconds) of a rule's change in year y
+  function ZoneChange(y, rule)
+    local first = FloatTime(y, rule.mon, 1)
+    local days = (FloatTime(y, rule.mon + 1, 1) - first) // 86400
+    local wd1 = os.date("!*t", first).wday
+    local day
+    if rule.nth > 0 then
+      day = 1 + (rule.wd - wd1) % 7 + (rule.nth - 1) * 7
+      while day > days do
+        day = day - 7
+      end
+    else
+      local wdl = os.date("!*t", first + (days - 1) * 86400).wday
+      day = days - (wdl - rule.wd) % 7
+    end
+    return first + (day - 1) * 86400 + rule.secs
+  end
+
+  -- offset in force at a wall time F of zone z
+  function OffsetAtWall(F, z)
+    if not z.dst then
+      return z.std.off
+    end
+    local y = os.date("!*t", F).year
+    local ds, de = ZoneChange(y, z.dst), ZoneChange(y, z.std)
+    local inDst
+    if ds < de then
+      inDst = F >= ds and F < de
+    else   -- southern hemisphere
+      inDst = F >= ds or F < de
+    end
+    return inDst and z.dst.off or z.std.off
+  end
+
+  -- offset in force at instant `at` in zone z
+  function OffsetAtUtc(at, z)
+    local off = OffsetAtWall(at + z.std.off, z)
+    if off ~= z.std.off and OffsetAtWall(at + off, z) ~= off then
+      off = z.std.off
+    end
+    return off
+  end
+
+  CurZone = nil   -- the zone IcsStarts is expanding a series in
+  function ZDate(at, zone)
+    if zone == nil then
+      return os.date("*t", at)
+    elseif zone == "UTC" then
+      return os.date("!*t", at)
+    end
+    return os.date("!*t", at + OffsetAtUtc(at, zone))
+  end
+
+  function ZTime(t, zone)
+    if zone == nil then
+      return os.time({year = t.year, month = t.month, day = t.day, hour = t.hour or 12, min = t.min or 0,
+        sec = t.sec or 0})
+    end
+    local F = FloatTime(t.year, t.month, t.day, t.hour or 12, t.min, t.sec)
+    if zone == "UTC" then
+      return F
+    end
+    return F - OffsetAtWall(F, zone)
+  end
+
+  -- built-in zones (when a file names a zone it does not define): Windows and IANA names, US rules
+  function UsZone(stdHours, noDst)
+    local std = {off = stdHours * 3600, mon = 11, nth = 1, wd = 1, secs = 7200}
+    return {std = std, dst = not noDst and {off = (stdHours + 1) * 3600, mon = 3, nth = 2, wd = 1, secs = 7200} or nil}
+  end
+  BuiltinZones = {}
+  for names, z in pairs({["Eastern Standard Time|America/New_York|US/Eastern|America/Detroit"] = UsZone(-5),
+    ["Central Standard Time|America/Chicago|US/Central"] = UsZone(-6),
+    ["Mountain Standard Time|America/Denver|US/Mountain|America/Boise"] = UsZone(-7),
+    ["US Mountain Standard Time|America/Phoenix"] = UsZone(-7, true),
+    ["Pacific Standard Time|America/Los_Angeles|US/Pacific"] = UsZone(-8),
+    ["Alaskan Standard Time|America/Anchorage"] = UsZone(-9), ["Hawaiian Standard Time|Pacific/Honolulu"] = UsZone(-10, true),
+    ["UTC|Etc/UTC|Etc/GMT|GMT|Coordinated Universal Time|Z"] = "UTC"}) do
+    for n in names:gmatch("[^|]+") do
+      BuiltinZones[n] = z
+    end
+  end
+
+  -- the VTIMEZONE blocks of a file -> {tzid = zone}
+  function IcsZones(text)
+    local zones = {}
+    for block in text:gmatch("BEGIN:VTIMEZONE(.-)END:VTIMEZONE") do
+      local tzid = block:match("TZID:([^\r\n]+)")
+      local z, year = {}, {}
+      for kind, sub in block:gmatch("BEGIN:(%u+)(.-)END:%1") do
+        local sign, hh, mm = sub:match("TZOFFSETTO:([%+%-])(%d%d)(%d%d)")
+        local y, h, mi, sec = sub:match("DTSTART:(%d%d%d%d)%d%d%d%dT(%d%d)(%d%d)(%d%d)")
+        local mon = sub:match("BYMONTH=(%d+)")
+        local num, code = sub:match("BYDAY=([%+%-]?%d*)(%a%a)")
+        if sign and y then
+          local rule = {off = (sign == "-" and -1 or 1) * (tonumber(hh) * 3600 + tonumber(mm) * 60), year = tonumber(y),
+            mon = tonumber(mon), nth = tonumber(num) or 1, wd = code and DayCodes[code:upper()],
+            secs = tonumber(h) * 3600 + tonumber(mi) * 60 + tonumber(sec)}
+          local key = kind == "DAYLIGHT" and "dst" or "std"
+          if not z[key] or rule.year > year[key] then   -- several (historic) rules: the newest wins
+            z[key], year[key] = rule, rule.year
+          end
+        end
+      end
+      if tzid and z.std then
+        if z.dst and not (z.dst.mon and z.dst.wd and z.std.mon and z.std.wd) then
+          z.dst = nil   -- no yearly rule to follow: standard time only
+        end
+        zones[Trim(tzid:gsub('"', ""))] = z
+      end
+    end
+    return zones
+  end
+
+  -- the zone a property's parameters name (TZID=...), from the file or the built-in table; nil = the Core's zone
+  function ZoneOf(params, zones)
+    local tzid = params and params:match('TZID="?([^";]+)')
+    if not tzid then
+      return nil
+    end
+    tzid = Trim(tzid:gsub("\1", ":"))
+    return (zones and zones[tzid]) or BuiltinZones[tzid]
+  end
+
+  -- an iCal date-time: epoch, all-day flag, zone. "Z" = UTC; a TZID = that zone; no zone = the Core's own.
+  function IcsTime(params, value, zones)
+    local y, mo, d, h, mi, sec, z = tostring(value):match("^(%d%d%d%d)(%d%d)(%d%d)T(%d%d)(%d%d)(%d%d)(Z?)")
+    if y then
+      local zone = z == "Z" and "UTC" or ZoneOf(params, zones)
+      local t = {year = tonumber(y), month = tonumber(mo), day = tonumber(d), hour = tonumber(h), min = tonumber(mi),
+        sec = tonumber(sec)}
+      return ZTime(t, zone), false, zone
+    end
+    y, mo, d = tostring(value):match("^(%d%d%d%d)(%d%d)(%d%d)")
+    if y then
+      return os.time({year = tonumber(y), month = tonumber(mo), day = tonumber(d), hour = 0}), true
+    end
+    return nil
+  end
+
+  -- one VEVENT's text -> a record
+  function IcsRecord(block, zones)
+    local r = {exdates = {}}
+    for line in block:gmatch("[^\r\n]+") do
+      if line:find('"', 1, true) then   -- hide colons inside quotes from the name:value split
+        line = line:gsub('"[^"]*"', function(q) return (q:gsub(":", "\1")) end)
+      end
+      local name, params, value = line:match("^([%w%-]+)([^:]*):(.*)$")
+      if value then
+        value = value:gsub("\1", ":")
+      end
+      if name == "DTSTART" then
+        r.start, r.allday, r.zone = IcsTime(params, value, zones)
+        r.allday = r.allday or params:find("VALUE=DATE", 1, true) ~= nil and not params:find("DATE%-TIME")
+      elseif name == "RRULE" then
+        r.rrule = value
+      elseif name == "EXDATE" then
+        for v in value:gmatch("[^,]+") do
+          local at = IcsTime(params, v, zones)
+          if at then
+            r.exdates[at] = true
+          end
+        end
+      elseif name == "RECURRENCE-ID" then
+        r.recurid = IcsTime(params, value, zones)
+      elseif name == "UID" then
+        r.uid = value
+      elseif name == "SUMMARY" and DebugOn then   -- only for the Debug Print listing
+        r.summary = value:sub(1, 40)
+      elseif name == "STATUS" then
+        r.cancelled = value:upper():find("CANCELLED") ~= nil
+      elseif name == "TRANSP" then
+        r.free = value:upper():find("TRANSPARENT") ~= nil
+      elseif name == "X-MICROSOFT-CDO-BUSYSTATUS" then
+        r.free = r.free or value:upper() == "FREE"
+      elseif name == "X-MICROSOFT-CDO-ALLDAYEVENT" then
+        r.allday = r.allday or value:upper() == "TRUE"
+      end
+    end
+    return r
+  end
+
+  function RuleParts(rrule)
+    local p = {}
+    for kv in rrule:gmatch("[^;]+") do
+      local k2, v = kv:match("^([^=]+)=(.*)$")
+      if k2 then
+        p[k2:upper()] = v
+      end
+    end
+    return p
+  end
+
+  -- local wall time of `at` moved by days / months (keeps the clock time across DST)
+  function ShiftLocal(at, days, months)
+    local t = ZDate(at, CurZone)
+    t.day = t.day + (days or 0)
+    t.month = t.month + (months or 0)
+    t.isdst = nil
+    return ZTime(t, CurZone)
+  end
+
+  -- nth weekday (n = 1..5, or -1 = last) of a month, at the clock time of `at`
+  function NthWeekday(at, year, month, wday, n)
+    local t = ZDate(at, CurZone)
+    if n > 0 then
+      local first = ZDate(ZTime({year = year, month = month, day = 1, hour = 12}, CurZone), CurZone)
+      local day = 1 + (wday - first.wday) % 7 + (n - 1) * 7
+      local check = ZDate(ZTime({year = year, month = month, day = day, hour = 12}, CurZone), CurZone)
+      if check.month ~= month then
+        return nil
+      end
+      return ZTime({year = year, month = month, day = day, hour = t.hour, min = t.min, sec = t.sec}, CurZone)
+    end
+    local last = ZDate(ZTime({year = year, month = month + 1, day = 0, hour = 12}, CurZone), CurZone)
+    local day = last.day - (last.wday - wday) % 7
+    return ZTime({year = year, month = month, day = day, hour = t.hour, min = t.min, sec = t.sec}, CurZone)
+  end
+
+  -- the record's starts inside [from, to]: one-off, or a recurring series (daily, weekly by days, monthly by day
+  -- of month or nth weekday, yearly). Anything else plays only its first date.
+  function IcsStarts(r, from, to, out)
+    CurZone = r.zone   -- a series repeats at the same wall time in ITS zone
+    if not r.rrule then
+      if r.start >= from and r.start <= to then
+        out[#out + 1] = r.start
+      end
+      return
+    end
+    local p = RuleParts(r.rrule)
+    local freq = (p.FREQ or ""):upper()
+    local interval = math.floor(math.max(1, math.min(1000, tonumber(p.INTERVAL) or 1)))
+    local count = tonumber(p.COUNT)
+    local untilAt, untilDay
+    if p.UNTIL then
+      untilAt, untilDay = IcsTime("", p.UNTIL)
+      if untilAt and untilDay then
+        untilAt = untilAt + 86399   -- a date-only UNTIL includes that day
+      end
+    end
+    if freq == "DAILY" and p.BYDAY and interval == 1 then   -- "every weekday" written as daily
+      freq = "WEEKLY"
+    end
+    local last = math.min(to, untilAt or to)
+    local n = 0
+    local function Add(at)
+      if at < r.start then
+        return true
+      end
+      n = n + 1
+      if count and n > count then
+        return false
+      end
+      if at > last then
+        return false
+      end
+      if at >= from and not r.exdates[at] then
+        out[#out + 1] = at
+      end
+      return true
+    end
+    local guard = 0
+    if freq == "DAILY" then
+      -- jump to just before the window; the instances skipped still count toward COUNT
+      local skip = math.max(0, math.floor((from - r.start) / 86400 / interval) - 1)
+      n = skip
+      local i = skip
+      while guard < 800 do
+        guard = guard + 1
+        if not Add(ShiftLocal(r.start, i * interval)) then
+          break
+        end
+        i = i + 1
+      end
+    elseif freq == "WEEKLY" then
+      local days = {}
+      for code in (p.BYDAY or ""):gmatch("[^,]+") do
+        local wd = DayCodes[code:sub(-2):upper()]
+        if wd then
+          days[#days + 1] = wd
+        end
+      end
+      local sw = ZDate(r.start, CurZone).wday
+      if #days == 0 then
+        days = {sw}
+      end
+      table.sort(days)
+      local week0 = ShiftLocal(r.start, -(sw - 1))   -- the Sunday of the first week
+      local w = math.max(0, math.floor((from - week0) / (7 * 86400) / interval) - 1)
+      if w > 0 then   -- instances in the skipped weeks count toward COUNT (first week: only those from the start)
+        local before = 0
+        for _, wd in ipairs(days) do
+          if ShiftLocal(week0, wd - 1) < r.start then
+            before = before + 1
+          end
+        end
+        n = w * #days - before
+      end
+      while guard < 800 do
+        guard = guard + 1
+        local base = w * 7 * interval
+        local go = true
+        for _, wd in ipairs(days) do
+          if not Add(ShiftLocal(week0, base + wd - 1)) then
+            go = false
+            break
+          end
+        end
+        if not go then
+          break
+        end
+        w = w + 1
+      end
+    elseif freq == "MONTHLY" or freq == "YEARLY" then
+      local step = freq == "YEARLY" and 12 or 1
+      local st = ZDate(r.start, CurZone)
+      local ft = ZDate(from, CurZone)
+      local m = math.max(0, ((ft.year - st.year) * 12 + ft.month - st.month) // (step * interval) - 1)
+      n = m   -- skipped months count toward COUNT
+      local nth, wd
+      if freq == "MONTHLY" and p.BYDAY then
+        local num, code = p.BYDAY:match("^([%+%-]?%d+)(%a%a)$")
+        nth, wd = tonumber(num), code and DayCodes[code:upper()]
+        if not p.BYSETPOS and not (nth and wd) then
+          nth = nil
+        end
+        if p.BYSETPOS and not nth then   -- e.g. BYDAY=TU;BYSETPOS=2
+          nth, wd = tonumber(p.BYSETPOS), DayCodes[p.BYDAY:sub(-2):upper()]
+        end
+      end
+      while guard < 400 do
+        guard = guard + 1
+        local months = m * step * interval
+        local at
+        if nth and wd then
+          local t = ZDate(ShiftLocal(ZTime({year = st.year, month = st.month, day = 1, hour = 12}, CurZone), 0, months), CurZone)
+          at = NthWeekday(r.start, t.year, t.month, wd, nth)
+        else
+          local day = tonumber(p.BYMONTHDAY) or st.day
+          local t = ZDate(ShiftLocal(ZTime({year = st.year, month = st.month, day = 1, hour = 12}, CurZone), 0, months), CurZone)
+          at = ZTime({year = t.year, month = t.month, day = day, hour = st.hour, min = st.min, sec = st.sec}, CurZone)
+          if ZDate(at, CurZone).month ~= t.month then
+            at = nil   -- e.g. the 31st in a 30-day month: no meeting that month
+          end
+        end
+        if at and not Add(at) then
+          break
+        end
+        if at == nil and guard > 1 and months > 0 and ShiftLocal(r.start, 0, months) > last then
+          break
+        end
+        m = m + 1
+      end
+    else
+      if r.start >= from and r.start <= to then
+        out[#out + 1] = r.start
+      end
+    end
+  end
+
+  -- a whole iCal text -> {{start, key}}, a few entries per event; done(list) or done(nil, err)
+  function ParseIcs(text, done)
+    if not tostring(text):find("BEGIN:VCALENDAR", 1, true) then
+      return done(nil, "the iCal link did not return a calendar")
+    end
+    text = text:gsub("\r?\n[ \t]", "")   -- unfold long lines
+    local zones = IcsZones(text)
+    local blocks = {}
+    for b in text:gmatch("BEGIN:VEVENT(.-)END:VEVENT") do
+      blocks[#blocks + 1] = b
+    end
+    local records, i = {}, 0
+    local now = Clock()
+    local from, to = now - 3600, now + CalWindow
+    local moved, out, n = {}, {}, 0   -- moved: "uid|original start" of instances moved or cancelled one by one
+    local logged = 0
+    if DebugOn then
+      print(string.format("iCal: %d entries, looking %s to %s (Core time)", #blocks, os.date("%m/%d %I:%M %p", from),
+        os.date("%m/%d %I:%M %p", to)))
+    end
+    local function Expand()   -- a few records per event
+      local ok, e = pcall(function()
+        local last = math.min(#records, n + IcsStep)
+        for j = n + 1, last do
+          local r = records[j]
+          local skip = not r.start and "no start time" or r.allday and "all-day" or r.cancelled and "cancelled" or
+            r.free and "shown as Free" or nil
+          if not skip or DebugOn then
+            local starts = {}
+            IcsStarts(r, from, to, starts)
+            for _, at in ipairs(starts) do
+              local why = skip or (r.recurid == nil and r.uid and moved[r.uid .. "|" .. at] and "moved (see the moved copy)")
+              if not why then
+                out[#out + 1] = {start = at, key = tostring(r.uid or "") .. "|" .. at}
+              end
+              if DebugOn and logged < 60 then   -- Debug Print: every meeting in the window, and why any is skipped
+                logged = logged + 1
+                print(string.format("iCal %s %s: %s%s%s", why and "SKIPPED" or "meeting", os.date("%a %m/%d %I:%M %p", at),
+                  tostring(r.summary or "(no title)"), why and (" - " .. why) or "",
+                  r.rrule and (" [repeats " .. r.rrule:sub(1, 60) .. "]") or (r.recurid and " [moved copy]" or "")))
+              end
+            end
+            if DebugOn and r.rrule and #starts == 0 and r.start and r.start > from - 400 * 86400 and logged < 60 then
+              logged = logged + 1
+              print("iCal repeating, none in the next 24 h: " .. tostring(r.summary or "(no title)") .. " from " ..
+                os.date("%m/%d/%Y %I:%M %p", r.start) .. " [" .. r.rrule:sub(1, 60) .. "]")
+            end
+          end
+        end
+        n = last
+      end)
+      if not ok then
+        return done(nil, "calendar error: " .. tostring(e):sub(1, 120))
+      end
+      if n < #records then
+        Timer.CallAfter(Expand, 0)
+      else
+        done(out)
+      end
+    end
+    local function Step()
+      local ok, e = pcall(function()
+        local last = math.min(#blocks, i + IcsStep)
+        for j = i + 1, last do
+          local r = IcsRecord(blocks[j], zones)
+          -- a one-off outside the window is dropped now (old history makes up most of a big calendar)
+          if r.rrule or r.recurid or (r.start and r.start >= from and r.start <= to) then
+            records[#records + 1] = r
+            if r.recurid and r.uid then
+              moved[r.uid .. "|" .. r.recurid] = true
+            end
+          end
+        end
+        i = last
+      end)
+      if not ok then
+        return done(nil, "calendar error: " .. tostring(e):sub(1, 120))
+      end
+      if i < #blocks then
+        Timer.CallAfter(Step, 0)
+      else
+        Timer.CallAfter(Expand, 0)
+      end
+    end
+    Step()
+  end
+
+  function FetchIcs(k, url, done)
+    url = url:gsub("^webcal://", "https://")
+    if not url:match("^https?://[%w%.%-]+") then
+      return done(nil, "the calendar must be a room mailbox (Microsoft 365) or an https iCal link")
+    end
+    HttpClient.Download({Url = url, Timeout = HttpTimeout, EventHandler = SafeHandler(done, function(t, code, data, e)
+      if code ~= 200 then
+        return done(nil, "iCal link " .. tostring(code) .. " " .. tostring(e or ""))
+      end
+      ParseIcs(data, done)
+    end)})
+  end
+
+  --*** Meeting alerts: checking every room ***
+  function CheckCalendars()
+    CalLastCheck = Clock()
+    CalRoundErr = false
+    CalQueue = {}
+    for k = 1, RoomsN do
+      if RC("RoomOn", k).Boolean then
+        CalQueue[#CalQueue + 1] = k
+      end
+    end
+    CheckNextRoom()
+  end
+
+  function CheckNextRoom()
+    local k = table.remove(CalQueue, 1)
+    if not k then
+      CalBusy = false
+      if CalManual then   -- Check now: report the result (errors were already shown room by room)
+        CalManual = false
+        local n, rooms = 0, 0
+        for j = 1, RoomsN do
+          if RC("RoomOn", j).Boolean then
+            rooms = rooms + 1
+            for _, e in ipairs(Rooms[j].events) do
+              if e.start > Clock() then
+                n = n + 1
+              end
+            end
+          end
+        end
+        if not CalRoundErr then
+          SetStatus(0, "Calendars checked: " .. n .. " meeting" .. (n == 1 and "" or "s") .. " in the next 24 h" ..
+            (rooms == 0 and " (no room is ON)" or ""))
+        end
+      end
+      return
+    end
+    CalBusy = true
+    CalBusySince = Clock()
+    CalRoom = k
+    CalReq = CalReq + 1
+    local req = CalReq
+    local cal = Rooms[k].cal or ""
+    local function Done(list, err)
+      if req ~= CalReq then   -- the watchdog gave up on this one, or the calendar was changed meanwhile
+        return
+      end
+      CalReq = CalReq + 1
+      local r = Rooms[k]
+      if list then
+        r.events = list
+        r.checked = true
+        r.info = nil
+        ClearRoomErr(k)
+        local now = Clock()
+        for key, _ in pairs(r.alerted) do   -- forget alerts for meetings long past
+          local at = tonumber(tostring(key):match("|(%d+)$"))
+          if at and at < now - 7200 then
+            r.alerted[key] = nil
+          end
+        end
+        for key, _ in pairs(r.result) do
+          local at = tonumber(tostring(key):match("|(%d+)$"))
+          if at and at < now - 7200 then
+            r.result[key] = nil
+          end
+        end
+      else
+        CalRoundErr = true
+        RoomInfo(k, "Calendar: " .. tostring(err))   -- the last good list is kept
+        r.statusErr = Redact(RoomLabel(k) .. ": " .. tostring(err))
+        SetStatus(1, r.statusErr)
+      end
+      ShowRoomNext(k)
+      CheckNextRoom()
+    end
+    if cal == "" then
+      return Done(nil, "no calendar set")
+    end
+    local service = Controls.CalService.String
+    local ok, e = pcall(function()
+      if cal:match("^%a+://") then   -- a link is read as iCal whichever service is chosen
+        FetchIcs(k, cal, Done)
+      elseif ValidMailbox(cal) then
+        if service ~= CalM365 then
+          return Done(nil, "a mailbox address needs Microsoft 365 as the calendar service (or paste an iCal link)")
+        end
+        FetchGraph(k, cal, Done)
+      else
+        return Done(nil, "paste the room's iCal link, or its room mailbox address for Microsoft 365")
+      end
+    end)
+    if not ok then
+      Done(nil, "calendar error: " .. Redact(tostring(e):sub(1, 120)))
+    end
+  end
+
+  -- an HTTP handler that cannot leave a check hanging: an error inside it ends the check with that error
+  function SafeHandler(done, fn)
+    return function(...)
+      local ok, e = pcall(fn, ...)
+      if not ok then
+        done(nil, "calendar error: " .. Redact(tostring(e):sub(1, 120)))
+      end
+    end
+  end
+
+  -- the Microsoft 365 boxes are greyed out with iCal links
+  function ShowCalService()
+    local ical = Controls.CalService.String ~= CalM365
+    for _, n in ipairs({"CalTenant", "CalClient", "CalSecret", "CalClear"}) do
+      Controls[n].IsDisabled = ical
+    end
+  end
+
+  -- the room's calendar error, if Status still shows it, gives way to Ready (fixed, room off, service changed)
+  function ClearRoomErr(k)
+    local r = Rooms[k]
+    if r and r.statusErr then
+      if Controls.Status.String == r.statusErr then
+        SetStatus(0, ReadyText())
+      end
+      r.statusErr = nil
+    end
+  end
+
+  -- iCal links are private (an email address and a token): the box shows only the site; the link is kept on the Core
+  function IsLink(cal)
+    return type(cal) == "string" and cal:match("^%a+://") ~= nil
+  end
+
+  LinkMark = " (link hidden)"
+  function MaskCal(cal)
+    cal = cal or ""
+    if IsLink(cal) then
+      return (cal:match("^%a+://([^/%?]+)") or "link") .. "/..." .. LinkMark
+    end
+    return cal
+  end
+
+  function ShowCal(k)
+    local t = MaskCal(Rooms[k].cal)
+    if RC("RoomCal", k).String ~= t then
+      RC("RoomCal", k).String = t
+    end
+  end
+
+  function ShowCalSecret()
+    Controls.CalSecretState.String = CalSecret == "" and "No secret set" or "Secret set (saved on the Core only)"
+  end
+
+  -- meetings.json: the Meetings page as edited while running (it wins over the design, like schedules.json)
+  function SaveRooms()
+    local list = {}
+    for k = 1, RoomsN do
+      local alerted = {}
+      for key, _ in pairs(Rooms[k] and Rooms[k].alerted or {}) do
+        alerted[#alerted + 1] = key
+      end
+      list[k] = {on = RC("RoomOn", k).Boolean, name = RC("RoomName", k).String, cal = Rooms[k].cal or "",
+        hid = RC("RoomHid", k).String, msg = RC("RoomMsg", k).String, alerted = alerted}
+    end
+    local ok, err = SafeWrite(Folder .. "/meetings.json", rapidjson.encode({version = 1,
+      service = Controls.CalService.String, tenant = Controls.CalTenant.String, client = Controls.CalClient.String,
+      lead = Controls.CalLead.Value, rooms = list}))
+    if not ok then
+      SetStatus(2, "Cannot save meetings.json: " .. tostring(err))
+    end
+  end
+
+  function LoadRooms()
+    for k = 1, RoomsN do
+      Rooms[k] = {events = {}, alerted = {}, result = {}}
+    end
+    local designCal = {}   -- typed in Designer: used when meetings.json has none, then shown masked
+    for k = 1, RoomsN do
+      local v = Trim(RC("RoomCal", k).String)
+      if v ~= "" and not v:find(LinkMark, 1, true) then
+        designCal[k] = v
+      end
+      Rooms[k].cal = designCal[k]
+    end
+    if RoomsN == 0 then
+      return
+    end
+    Controls.CalService.Choices = CalServices
+    local designSecret = Trim(Controls.CalSecret.String)   -- typed in Designer: used once, never left in the box
+    Controls.CalSecret.String = ""
+    if designSecret ~= "" and CalSecret == "" then
+      CalSecret = designSecret
+      SaveSettings()
+      print("Microsoft 365 client secret moved from the design into settings.json. Clear the box in the design offline")
+    end
+    local j = LoadJson(Folder .. "/meetings.json")
+    if type(j) == "table" then
+      if type(j.service) == "string" and (j.service == CalM365 or j.service == CalIcal) then
+        Controls.CalService.String = j.service
+      end
+      if type(j.tenant) == "string" then
+        Controls.CalTenant.String = j.tenant
+      end
+      if type(j.client) == "string" then
+        Controls.CalClient.String = j.client
+      end
+      if tonumber(j.lead) then
+        Controls.CalLead.Value = tonumber(j.lead)
+      end
+      for k, r in ipairs(type(j.rooms) == "table" and j.rooms or {}) do
+        if k <= RoomsN and type(r) == "table" then
+          RC("RoomOn", k).Boolean = r.on == true
+          RC("RoomName", k).String = tostring(r.name or "")
+          if type(r.cal) == "string" and r.cal ~= "" then
+            Rooms[k].cal = r.cal
+          end
+          RC("RoomHid", k).String = tostring(r.hid or "")
+          RC("RoomMsg", k).String = tostring(r.msg or "")
+          local old = Clock() - 7200
+          for _, key in ipairs(type(r.alerted) == "table" and r.alerted or {}) do
+            local at = tonumber(tostring(key):match("|(%d+)$"))
+            if at and at >= old then
+              Rooms[k].alerted[key] = true
+            end
+          end
+        end
+      end
+    end
+    if Controls.CalService.String ~= CalM365 and Controls.CalService.String ~= CalIcal then
+      Controls.CalService.String = CalM365
+    end
+    ShowCalSecret()
+    ShowCalService()
+    local adopted = false
+    for k = 1, RoomsN do
+      if designCal[k] and Rooms[k].cal == designCal[k] and IsLink(designCal[k]) then
+        adopted = true
+      end
+      ShowCal(k)
+    end
+    if adopted then
+      SaveRooms()
+      print("iCal link(s) typed in the design moved to meetings.json and hidden. Save the design to drop them from it")
+    end
+    for k = 1, RoomsN do
+      ShowCall(k)
+    end
+    ShowRooms()
+  end
+
+  function ShowRooms()
+    if RoomsN == 0 then
+      return
+    end
+    local choices = MsgChoices()
+    for k = 1, RoomsN do
+      RC("RoomMsg", k).Choices = choices
+      RC("RoomTest", k).IsDisabled = RoomSlot(k) == nil
+      if Rooms[k] then
+        ShowRoomNext(k)
       end
     end
   end
@@ -1291,7 +2735,7 @@ if Controls then
       SetAnnouncing(false)
     end
     if Held then                 -- a button being held must not start a loop after this stop
-      HoldTimer:Stop()
+      EndHold(Held)
       SkipRelease = Held
       Held = nil
     end
@@ -1299,15 +2743,19 @@ if Controls then
   end
 
   -- a message: Announcing on, (chime,) message. chime = true plays the selected chime first.
-  function PlayFile(file, what, secs, chime, plays)
+  -- room: a per-room meeting alert (Room N Out only, no Announcing, no duck); nil = the usual path
+  function PlayFile(file, what, secs, chime, plays, room)
     local p, err = GetPlayer()
     if not p then
       SetStatus(2, err)
       return
     end
-    StopPlayer(true)   -- Announcing stays on, so a ducker sees no drop between two announcements
+    StopPlayer(room == nil)   -- Announcing stays on between two announcements, so a ducker sees no drop
     Current = {file = file, secs = secs, chime = chime == true and ChimeFile ~= nil, left = plays or 1}
-    SetAnnouncing(true)
+    SetRoute(room)
+    if room == nil then
+      SetAnnouncing(true)
+    end
     if not StartSequence(DuckLead + 0.3) then
       SetAnnouncing(false)
       return
@@ -1367,7 +2815,7 @@ if Controls then
       if token == PlayToken then
         StartPlay(play)
       end
-    end, delay or 0.3)
+    end, delay or LoadDelay)
     return true
   end
 
@@ -1409,8 +2857,19 @@ if Controls then
     end
   end
 
+  -- the next pass of a loop: stop the finished clip first (a player left at the end of a file may not restart on
+  -- play), then load and play after the full load delay
   function Replay()
-    if not Current or not StartSequence(0.3) then
+    if not Current then
+      StopPlayer()
+      return
+    end
+    local p = GetPlayer()
+    local s = p and PlayerCtl(p, "stop")
+    if s then
+      s:Trigger()
+    end
+    if not StartSequence(LoadDelay) then
       StopPlayer()
     end
   end
@@ -1426,6 +2885,42 @@ if Controls then
     return math.min(6, math.max(1, v))
   end
 
+  -- while a Play button is held: amber, "Loop in 2", "Loop in 1", so you can see when to let go
+  function ShowHold()
+    if not Held then
+      HoldTickTimer:Stop()
+      return
+    end
+    local b = Controls.PlayButton[Held]
+    local left = math.max(0, HoldSeconds() - (Timer.Now() - HoldStarted))
+    b.Legend = "Loop in " .. math.max(1, math.ceil(left - 0.05))
+    b.Color = HoldColor
+  end
+
+  -- the hold is decided by the measured time since the press, never by a timer firing alone: on the Core a hold
+  -- timer was seen missing a 3.9 s hold and then firing 6 ms into the next press (1.5.6.0 log)
+  function HoldReached()
+    return Held ~= nil and HoldStarted ~= nil and Timer.Now() - HoldStarted >= HoldSeconds() - 0.02
+  end
+
+  -- held long enough: start the loop (the release that follows is ignored)
+  function HoldStart()
+    local i = Held
+    Dbg(string.format("Hold %d reached after %.2f s", i, Timer.Now() - HoldStarted))
+    Held = nil
+    SkipRelease = i
+    EndHold(i)
+    StartLoop(i)
+  end
+
+  -- the hold ended (released, looped or cancelled): back to the normal look
+  function EndHold(i)
+    HoldTickTimer:Stop()
+    if i then
+      ShowButton(i)
+    end
+  end
+
   function PlayButton(i, down)
     Dbg("PlayButton " .. i .. (down and " down" or " up"))
     if down then
@@ -1437,10 +2932,15 @@ if Controls then
         DrainQueue()
         return
       end
+      if Held and Held ~= i then
+        EndHold(Held)   -- another button's hold was taken over
+      end
       Held = i
       SkipRelease = nil
-      HoldTimer:Stop()
-      HoldTimer:Start(HoldSeconds())
+      HoldStarted = Timer.Now()
+      ShowHold()
+      HoldTickTimer:Stop()
+      HoldTickTimer:Start(HoldTick)
       return
     end
     local wasDown = Down[i]
@@ -1450,8 +2950,13 @@ if Controls then
       return
     end
     if Held == i then
+      if HoldReached() then   -- held long enough but the tick timer was late: still a hold, so loop
+        HoldStart()
+        SkipRelease = nil     -- this release is the one HoldStart would have skipped
+        return
+      end
       Held = nil
-      HoldTimer:Stop()
+      EndHold(i)
       PlaySlot(i)
       return
     end
@@ -2074,7 +3579,7 @@ if Controls then
     local m = s.slot and Bank[s.slot]
     if not (m and m.file) then
       SetStatus(1, "Schedule " .. k .. " skipped: message " .. tostring(s.slot) .. " is not made")
-      return
+      return SkipDone()
     end
     print("Schedule " .. k .. (test and " (TEST)" or "") .. ": playing message " .. s.slot .. " x" .. s.plays)
     SchedPlaying = PlaySlot(s.slot, s.plays) == true
@@ -2083,13 +3588,24 @@ if Controls then
   -- a scheduled message interrupts manual playback and loops, but waits for another scheduled message to finish
   QueueMaxAge = 300   -- a waiting schedule older than this (s) is dropped, not played late
 
+  -- a queued play was skipped without playing: start the next one, or end Announcing if none waits
+  function SkipDone()
+    if SchedPlaying or Controls.Playing.Boolean or LoopSlot then
+      return
+    end
+    if not DrainQueue() then
+      EndAnnouncing()
+    end
+  end
+
+  -- next waiting entry: {k = schedule} or {room = k, slot = message}
   function NextQueued()
     while #SchedQueue > 0 do
       local e = table.remove(SchedQueue, 1)
       if Clock() - e.t <= QueueMaxAge then
-        return e.k
+        return e
       end
-      print("Schedule " .. e.k .. " waited too long and was skipped")
+      print((e.room and ("Meeting alert for room " .. e.room) or ("Schedule " .. e.k)) .. " waited too long and was skipped")
     end
     return nil
   end
@@ -2102,9 +3618,11 @@ if Controls then
     local token = PlayToken
     Timer.CallAfter(function()
       if token == PlayToken then
-        local k = NextQueued()
-        if k then
-          PlaySchedule(k)
+        local e = NextQueued()
+        if e and e.room then
+          PlayMeeting(e.room, e.slot, false, e.key)
+        elseif e then
+          PlaySchedule(e.k)
         else
           SetAnnouncing(false)
         end
@@ -2154,6 +3672,7 @@ if Controls then
         Controls.SchedNext[k].String = SchedNextText[k]
       end
     end
+    MeetingTick(now)
   end
 
   -- A clip has finished when the player's "playing" went on and then off. Some players never show "playing" to the
@@ -2170,6 +3689,11 @@ if Controls then
     local playing = PlayerCtl(p, "playing")
     local on = playing ~= nil and playing.Boolean or false
     local elapsed = Timer.Now() - PlayStarted
+    if DebugOn then
+      local st = PlayerCtl(p, "status")
+      Dbg(string.format("Poll %.2f s: playing=%s status='%s' len=%s", elapsed, tostring(on),
+        st and tostring(st.String) or "?", tostring(PlayLen)))
+    end
     if on then
       SawPlaying = true
       Controls.Playing.Boolean = true
@@ -2228,7 +3752,7 @@ if Controls then
         local token = PlayToken
         Timer.CallAfter(function()
           if token == PlayToken and Current then
-            if not LoadClip(Current.file, Current.secs, 0.3) then
+            if not LoadClip(Current.file, Current.secs, LoadDelay) then
               StopPlayer()
             end
           end
@@ -2237,6 +3761,9 @@ if Controls then
       end
       SchedPlaying = false
       if LoopSlot then
+        if Current then
+          Current.chime = false   -- the chime starts a loop; the repeats are the message alone
+        end
         LoopTimer:Start(LoopGap)
       elseif #SchedQueue > 0 then
         DrainQueue()
@@ -2273,6 +3800,71 @@ if Controls then
       end
     end
     return id
+  end
+
+  -- styles of a voice: a list (maybe empty) when known, nil when the voice list has no style data
+  function StylesOf(id)
+    for _, v in ipairs(Voices) do
+      if v[2] == id then
+        return type(v[3]) == "table" and v[3] or nil
+      end
+    end
+    return nil
+  end
+
+  StyleNone = "(none)"
+
+  -- fill the Style box for message m; disabled with a hint when the voice has no styles to pick
+  function ShowStyle(m)
+    local v = m.voice ~= "" and m.voice or DefaultVoiceId()
+    local c = Controls.MsgStyle
+    local azure = Controls.Service.String == ServiceAzure and ServiceOf(v) == ServiceAzure
+    local styles = azure and StylesOf(v)
+    if not azure then
+      c.Choices = {}
+      c.String = "(Azure voices only)"
+      c.IsDisabled = true
+    elseif styles == nil then
+      c.Choices = {}
+      c.String = m.style ~= "" and m.style or "(press Load Voices on Setup)"
+      c.IsDisabled = true
+    elseif #styles == 0 then
+      c.Choices = {}
+      c.String = "(no styles for this voice)"
+      c.IsDisabled = true
+    else
+      local ch = {StyleNone}
+      for _, st in ipairs(styles) do
+        ch[#ch + 1] = st
+      end
+      c.Choices = ch
+      c.String = m.style ~= "" and m.style or StyleNone
+      c.IsDisabled = false
+    end
+    Controls.MsgDegree.Value = m.degree or 100
+    Controls.MsgDegree.IsDisabled = (m.style or "") == ""
+  end
+
+  -- the style to keep after an edit: one the voice offers, "" for none; unknown lists keep what was there
+  function PickedStyle(m)
+    local v = m.voice ~= "" and m.voice or DefaultVoiceId()
+    if Controls.Service.String ~= ServiceAzure then
+      return m.style or ""   -- kept for a switch back to Azure; Google never sends it
+    end
+    if ServiceOf(v) ~= ServiceAzure then
+      return ""
+    end
+    local styles = StylesOf(v)
+    if styles == nil then
+      return m.style or ""
+    end
+    local want = Controls.MsgStyle.String
+    for _, st in ipairs(styles) do
+      if st == want then
+        return st
+      end
+    end
+    return ""
   end
 
   function VoiceIdOf(label)
@@ -2317,6 +3909,10 @@ if Controls then
     if not b or not m then
       return
     end
+    if Held == i and LoopSlot ~= i then   -- mid-hold: keep the countdown look
+      ShowHold()
+      return
+    end
     if LoopSlot == i then
       b.Legend = LoopLegend
       b.Color = BlinkOn and LoopColor or LoopColorOff
@@ -2351,6 +3947,7 @@ if Controls then
     Controls.Voice.String = VoiceLabel(v)
     Controls.Rate.Value = m.rate
     Controls.MsgChime.Boolean = m.chime ~= false
+    ShowStyle(m)
     ShowSlotInfo()
   end
 
@@ -2362,6 +3959,7 @@ if Controls then
     if Sched[SchedCount] then
       ShowSchedules()
     end
+    ShowRooms()
   end
 
   --*** Voices ***
@@ -2383,13 +3981,60 @@ if Controls then
     end
   end
 
+  -- voices.json keeps each service's Load Voices list, so a restart doesn't fall back to the short built-in list
+  SavedVoices = nil   -- {[service] = {{label, id}, ...}}, read once
+
+  function ReadSavedVoices()
+    SavedVoices = {}
+    local j = LoadJson(Folder .. "/voices.json")
+    if type(j) ~= "table" or type(j.lists) ~= "table" then
+      return
+    end
+    for svc, list in pairs(j.lists) do
+      if BuiltInVoices[svc] and type(list) == "table" then
+        local ok = {}
+        for _, v in ipairs(list) do
+          if type(v) == "table" and type(v[1]) == "string" and type(v[2]) == "string" and ValidVoice(v[2]) then
+            local styles
+            if type(v[3]) == "table" then
+              styles = {}
+              for _, st in ipairs(v[3]) do
+                if ValidStyle(st) then
+                  styles[#styles + 1] = st
+                end
+              end
+            end
+            ok[#ok + 1] = {v[1], v[2], styles}
+          end
+        end
+        if #ok > 0 then
+          SavedVoices[svc] = ok
+        end
+      end
+    end
+  end
+
+  function SaveVoices(service, list)
+    if not SavedVoices then
+      ReadSavedVoices()
+    end
+    SavedVoices[service] = list
+    local ok, err = SafeWrite(Folder .. "/voices.json", rapidjson.encode({version = 1, lists = SavedVoices}))
+    if not ok then
+      print("Cannot save voices.json: " .. tostring(err))
+    end
+  end
+
   function SelectService()
     local s = Controls.Service.String
     if BuiltInVoices[s] == nil then
       s = ServiceAzure
       Controls.Service.String = s
     end
-    SetVoices(BuiltInVoices[s])
+    if not SavedVoices then
+      ReadSavedVoices()
+    end
+    SetVoices(SavedVoices[s] or BuiltInVoices[s])
   end
 
   function LoadVoices()
@@ -2430,8 +4075,9 @@ if Controls then
           return
         end
         SetVoices(list)
+        SaveVoices(cfg.service, list)
         ShowEditor()
-        SetStatus(0, "Key works: " .. #list .. " voices loaded")
+        SetStatus(0, "Key works: " .. #list .. " voices loaded (kept on the Core)")
       end})
   end
 
@@ -2456,7 +4102,8 @@ if Controls then
       voice = DefaultVoiceId()
       m.voice = voice
     end
-    local req, err = BuildRequest(cfg, m.text, voice, m.rate)
+    local style = cfg.service == ServiceAzure and m.style or ""
+    local req, err = BuildRequest(cfg, m.text, voice, m.rate, style, m.degree)
     if not req then
       MakeQueue = {}
       Controls.Busy.Boolean = false
@@ -2466,8 +4113,10 @@ if Controls then
     Making = i
     Controls.Busy.Boolean = true
     SetStatus(5, "Making message " .. i .. ((#MakeQueue > 0) and (" (" .. #MakeQueue .. " more waiting)") or "") .. "...")
-    Dbg("POST " .. req.Url .. " voice=" .. voice .. " rate=" .. m.rate)
-    local want = {text = m.text, voice = m.voice, rate = m.rate, service = cfg.service}
+    Dbg("POST " .. req.Url .. " voice=" .. voice .. " rate=" .. m.rate .. (style ~= "" and (" style=" .. style
+      .. " " .. m.degree .. "%") or ""))
+    local want = {text = m.text, voice = m.voice, rate = m.rate, service = cfg.service, style = m.style,
+      degree = m.degree}
     HttpClient.Upload({Url = req.Url, Method = "POST", Headers = req.Headers, Data = req.Data, Timeout = HttpTimeout,
       EventHandler = function(t, code, data, e)
         OnMade(i, want, code, data, e)
@@ -2507,7 +4156,7 @@ if Controls then
     Refresh()
     if #MakeQueue == 0 then
       Controls.Busy.Boolean = false
-      if i == Sel and not SchedPlaying and not LoopSlot then
+      if i == Sel and not SchedPlaying and not LoopSlot and not Held then   -- never cut off a hold or loop
         PlayFile(file, "message " .. i .. " (new)", m.secs)
       else
         SetStatus(0, string.format("Made message %d (%.1f s). %s", i, m.secs, ReadyText()))
@@ -2579,9 +4228,12 @@ if Controls then
     m.voice = VoiceIdOf(Controls.Voice.String)
     m.rate = math.floor(Controls.Rate.Value + 0.5)
     m.chime = Controls.MsgChime.Boolean
+    m.style = PickedStyle(m)
+    m.degree = math.floor(Controls.MsgDegree.Value + 0.5)
     if Controls.MsgText.String ~= m.text then
       Controls.MsgText.String = m.text
     end
+    ShowStyle(m)
     SaveBank()
     Refresh()
   end
@@ -2596,7 +4248,7 @@ if Controls then
     end
   end
 
-  for _, n in ipairs({"MsgName", "MsgText", "Voice", "Rate", "MsgChime"}) do
+  for _, n in ipairs({"MsgName", "MsgText", "Voice", "Rate", "MsgChime", "MsgStyle", "MsgDegree"}) do
     Controls[n].EventHandler = function()
       EditorChanged()
     end
@@ -2695,6 +4347,107 @@ if Controls then
     SetStatus(0, "API key saved on the Core. Press Load Voices to check it.")
   end
 
+  if RoomsN > 0 then
+    Controls.CalSecret.EventHandler = function(c)
+      local k = Trim(c.String)
+      c.String = ""   -- never left on screen
+      if k == "" then
+        return
+      end
+      CalSecret = k
+      CalToken = nil
+      SaveSettings()
+      ShowCalSecret()
+      CalLastCheck = -1e9
+      SetStatus(0, "Microsoft 365 client secret saved on the Core")
+    end
+
+    Controls.CalClear.EventHandler = function()
+      CalSecret = ""
+      CalToken = nil
+      SaveSettings()
+      ShowCalSecret()
+      SetStatus(0, "Microsoft 365 client secret cleared")
+    end
+
+    local function Recheck()
+      for k = 1, RoomsN do   -- old errors no longer apply; ON rooms are checked again at once
+        Rooms[k].info = nil
+        ClearRoomErr(k)
+        ShowRoomNext(k)
+      end
+      CalToken = nil
+      CalLastCheck = -1e9   -- the next second's tick checks again
+      SaveRooms()
+    end
+    Controls.CalService.EventHandler = function()
+      ShowCalService()
+      Recheck()
+    end
+    Controls.CalTenant.EventHandler = Recheck
+    Controls.CalClient.EventHandler = Recheck
+    Controls.CalLead.EventHandler = function()
+      SaveRooms()
+      for k = 1, RoomsN do
+        ShowRoomNext(k)
+      end
+    end
+    Controls.CalCheck.EventHandler = function()
+      CalManual = true
+      SetStatus(0, "Checking calendars")
+      if CalBusy then
+        CalLastCheck = -1e9
+      else
+        CheckCalendars()
+      end
+    end
+
+    for k = 1, RoomsN do
+      RC("RoomOn", k).EventHandler = function()
+        Rooms[k].info = nil
+        if not RC("RoomOn", k).Boolean then
+          ClearRoomErr(k)
+        end
+        SaveRooms()
+        ShowRoomNext(k)
+        CalLastCheck = -1e9
+      end
+      RC("RoomCal", k).EventHandler = function(c)
+        local v = Trim(c.String)
+        if v == MaskCal(Rooms[k].cal) then   -- Enter on the masked text: the link stays
+          return
+        end
+        Rooms[k].cal = v ~= "" and v or nil
+        ShowCal(k)
+        Rooms[k].events = {}
+        Rooms[k].checked = false
+        Rooms[k].info = nil
+        ClearRoomErr(k)
+        ShowRoomNext(k)
+        if CalBusy and CalRoom == k then   -- a reply for the old calendar is ignored
+          CalReq = CalReq + 1
+          CalBusy = false
+        end
+        SaveRooms()
+        CalLastCheck = -1e9
+      end
+      RC("RoomName", k).EventHandler = SaveRooms
+      RC("RoomHid", k).EventHandler = function()
+        HidCache[k] = nil
+        SaveRooms()
+        ShowCall(k)
+        ShowRoomNext(k)
+      end
+      RC("RoomMsg", k).EventHandler = function()
+        SaveRooms()
+        ShowRooms()
+      end
+      RC("RoomTest", k).EventHandler = function()
+        PlayMeeting(k, nil, true)
+      end
+    end
+  end
+
   Controls.ChimeStyle.EventHandler = function()
     ShowChimeChoices()
     SaveSettings()
@@ -2731,13 +4484,13 @@ if Controls then
     PollPlayer()
   end
 
-  HoldTimer.EventHandler = function()
-    HoldTimer:Stop()
-    local i = Held
-    Held = nil
-    if i then
-      SkipRelease = i
-      StartLoop(i)
+  HoldTickTimer.EventHandler = function()
+    if not Held then
+      HoldTickTimer:Stop()
+    elseif HoldReached() then
+      HoldStart()
+    else
+      ShowHold()
     end
   end
 
@@ -2818,6 +4571,7 @@ if Controls then
     Controls.Playing.Boolean = false
     Controls.Looping.Boolean = false
     Controls.Announcing.Boolean = false
+    Timer.CallAfter(RouteInit, 0)
     Timer.CallAfter(RouteDucker, 0)   -- its own event: 16 channels of routing would crowd start-up's execution limit
     Controls.Service.Choices = Services
     if Trim(Controls.ChimeStyle.String) == "" then
@@ -2838,6 +4592,10 @@ if Controls then
       Controls.SchedPlays[k].Choices = SchedPlaysChoices
     end
     LoadSchedules()
+    LoadRooms()
+    if RoomsN > 0 and not RoomRoute and Properties["Room Announce"].Value == RoomPerRoom then
+      print("Meeting alerts: Announce per room needs the Built-in player, so alerts play through the named player")
+    end
     ApplyLevel()
     ShowEditor()
     Refresh()
