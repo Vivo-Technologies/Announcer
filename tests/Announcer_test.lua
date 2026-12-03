@@ -25,18 +25,18 @@ local names, plays = {}, 0
 for _, c in ipairs(GetControls(Props("Built-in", 50))) do
   names[c.Name] = c
 end
-AssertEq(names.PlayMsg.Count, 50, "one Play button per slot")
+AssertEq(names.PlayButton.Count, 50, "one Play button per slot")
 AssertEq(names.PlayerName, nil, "no player name control for the built-in player")
 Assert(names.APIKey and names.Region and names.Service, "service controls")
 local laidOut = {}
-for page = 1, 3 do
+for page = 1, #PageNames do
   for _, player in ipairs({"Built-in", "Named Component"}) do
     local layout = GetControlLayout(Props(player, 50, page))
     for k in pairs(layout) do
       local base = k:match("^(.-) %d+$") or k
       Assert(names[base] or (base == "PlayerName" and player == "Named Component"), "layout name declared: " .. k)
       laidOut[base] = true
-      if base == "PlayMsg" then plays = plays + 1 end
+      if base == "PlayButton" then plays = plays + 1 end
     end
   end
 end
@@ -44,6 +44,9 @@ for n in pairs(names) do
   Assert(laidOut[n], "control laid out somewhere: " .. n)
 end
 AssertEq(plays, 100, "50 Play buttons on the Play page (both player modes)")
+AssertEq(GetControlLayout(Props("Built-in", 50, 2))["PlayButton 1"].ButtonStyle, "Momentary",
+  "Play page buttons are momentary in the layout (Trigger there sends only a pulse)")
+AssertEq(#GetPages(Props("Built-in", 50)), 4, "four pages")
 
 --*** start-up ***
 AssertEq(StatusCode, 3, "no key -> status 3")
@@ -53,7 +56,7 @@ AssertEq(#Controls.Voice.Choices, 12, "built-in Azure voices")
 AssertEq(#Controls.MessageList.Choices, 5, "one list entry per slot")
 AssertEq(Controls.MessageList.Choices[1], "01  (empty)", "empty entry")
 AssertEq(Controls.Voice.String, "Ava (US, female)", "default voice shown")
-Assert(Controls.PlayMsg[1].IsDisabled, "Play button disabled until made")
+Assert(Controls.PlayButton[1].IsDisabled, "Play button disabled until made")
 
 --*** pure ***
 AssertEq(CleanText("  Pool\r\n closes\t now ", 100), "Pool closes now", "clean whitespace")
@@ -139,8 +142,8 @@ AssertEq(Played, 1, "new message plays once")
 AssertEq(Player.root.String, "Audio/", "player root")
 AssertEq(Player.filename.String, "Announcements/" .. f1, "player file")
 Assert(Controls.Status.String:find("Playing message 2"), "status playing")
-AssertEq(Controls.PlayMsg[2].Legend, "Pool Closing", "Play button named")
-Assert(not Controls.PlayMsg[2].IsDisabled, "Play button enabled")
+AssertEq(Controls.PlayButton[2].Legend, "Pool Closing", "Play button named")
+Assert(not Controls.PlayButton[2].IsDisabled, "Play button enabled")
 Assert(Controls.Storage.String:find("1 of 5 made"), "storage line")
 Player.playing.Boolean = false
 Mock.Advance(1)
@@ -178,13 +181,144 @@ Assert(not Controls.Busy.Boolean, "not busy after errors")
 --*** Play page ***
 Mock.Advance(1)
 Played = 0
-Mock.Press(Controls.PlayMsg[1])
+Mock.Press(Controls.PlayButton[1], true)
+Mock.Press(Controls.PlayButton[1], false)
 AssertEq(StatusCode, 1, "empty slot will not play")
-Mock.Press(Controls.PlayMsg[2])
+Mock.Press(Controls.PlayButton[2], true)
+Mock.Advance(0.2)
+AssertEq(Played, 0, "nothing plays while the button is still down")
+Mock.Press(Controls.PlayButton[2], false)
 Mock.Advance(0.5)
-AssertEq(Played, 1, "Play button plays the clip")
+AssertEq(Played, 1, "short press plays the clip once")
+Assert(LoopSlot == nil, "short press does not loop")
+Player.playing.Boolean = false
+Mock.Advance(LoopGap + 1)
+AssertEq(Played, 1, "a short press is not repeated")
+AssertEq(Controls.PlayButton[2].Legend, "Pool Closing", "legend unchanged after a single play")
+
+--*** Hold to loop ***
+Controls.LoopHold.Value = 2
+Mock.Press(Controls.PlayButton[2], true)
+Mock.Advance(1.5)
+AssertEq(Played, 1, "not looping before the hold time")
+Mock.Advance(1)
+AssertEq(LoopSlot, 2, "held past the hold time -> looping")
+Mock.Press(Controls.PlayButton[2], false)
+Mock.Advance(0.5)
+AssertEq(Played, 2, "loop starts playing")
+AssertEq(Controls.PlayButton[2].Legend, "Press to Stop", "looping legend")
+Assert(Controls.Status.String:find("Looping message 2"), "looping status")
+local c1 = Controls.PlayButton[2].Color
+Mock.Advance(BlinkPeriod)
+local c2 = Controls.PlayButton[2].Color
+Assert(c1 ~= c2 and (c1 == LoopColor or c2 == LoopColor), "looping button blinks red")
+Player.playing.Boolean = false   -- clip ends
+Mock.Advance(0.3)
+AssertEq(Played, 2, "gap between repeats")
+Mock.Advance(LoopGap + 0.3)
+AssertEq(Played, 3, "clip repeats after the gap")
+Player.playing.Boolean = false
+Mock.Advance(LoopGap + 0.6)
+AssertEq(Played, 4, "and again")
+Mock.Press(Controls.PlayButton[2], true)
+Assert(LoopSlot == nil, "press while looping stops the loop")
+Assert(not Controls.Playing.Boolean, "player stopped")
+Mock.Press(Controls.PlayButton[2], false)
+Mock.Advance(1)
+AssertEq(Played, 4, "the stopping press does not play again")
+AssertEq(Controls.PlayButton[2].Legend, "Pool Closing", "legend restored")
+AssertEq(Controls.PlayButton[2].Color, PlayColor, "colour restored")
+Assert(Controls.Status.String:find("Loop stopped"), "loop stopped status")
+Player.playing.Boolean = false
+Mock.Advance(LoopGap + 1)
+AssertEq(Played, 4, "no repeat after stopping")
+
+-- Stop also ends a loop; Hold to loop time follows the knob
+Controls.LoopHold.Value = 1
+Mock.Press(Controls.PlayButton[2], true)
+Mock.Advance(0.8)
+Assert(LoopSlot == nil, "not looping before 1 s")
+Mock.Advance(0.3)
+AssertEq(LoopSlot, 2, "shorter hold time")
+Mock.Press(Controls.PlayButton[2], false)
+Mock.Advance(0.5)
+Mock.Press(Controls.Stop)
+Assert(LoopSlot == nil, "Stop ends the loop")
+AssertEq(Controls.PlayButton[2].Legend, "Pool Closing", "legend restored after Stop")
+Player.playing.Boolean = false
+local before = Played
+Mock.Advance(LoopGap + 1)
+AssertEq(Played, before, "no repeat after Stop")
 Mock.Press(Controls.Stop)
 Assert(not Controls.Playing.Boolean, "stopped")
+Controls.LoopHold.Value = 2
+
+-- a lone pulse (Trigger-style UCI button, logic) plays once, and stops a loop
+before = Played
+Mock.Press(Controls.PlayButton[2], false)
+Mock.Advance(0.5)
+AssertEq(Played, before + 1, "pulse plays once")
+Assert(LoopSlot == nil, "pulse does not loop")
+Mock.Press(Controls.PlayButton[2], true)
+Mock.Advance(2.5)
+AssertEq(LoopSlot, 2, "looping again")
+Mock.Press(Controls.PlayButton[2], false)
+Mock.Press(Controls.PlayButton[2], false)
+Assert(LoopSlot == nil, "pulse stops the loop")
+Controls.LoopHold.Value = 0
+Mock.Press(Controls.PlayButton[2], true)
+Mock.Advance(1.5)
+Assert(LoopSlot == nil, "hold time 0 falls back to 2 s")
+Mock.Advance(1)
+AssertEq(LoopSlot, 2, "fallback hold time")
+Mock.Press(Controls.PlayButton[2], false)
+Mock.Press(Controls.Stop)
+Controls.LoopHold.Value = 9   -- out of range (e.g. set from a pin): capped at 6 s
+Mock.Press(Controls.PlayButton[2], true)
+Mock.Advance(5.8)
+Assert(LoopSlot == nil, "not looping before 6 s")
+Mock.Advance(0.4)
+AssertEq(LoopSlot, 2, "hold capped at 6 s")
+Mock.Press(Controls.PlayButton[2], false)
+Mock.Press(Controls.Stop)
+Controls.LoopHold.Value = 2
+local n0 = Played
+Mock.Press(Controls.PlayButton[2], true)
+Mock.Press(Controls.PlayButton[2], false)
+Mock.Press(Controls.Stop)
+Mock.Advance(1)
+AssertEq(Played, n0, "Stop right after a press cancels the waiting play")
+
+--*** Player that never shows "playing" (home Core): clip timed by its length ***
+local realPlay = Player.play.EventHandler
+Player.play.EventHandler = function() Played = Played + 1 end
+Player.status.String = "OK: 48kHz, 16-bit, mono"
+Player.playing.Boolean = false
+Played = 0
+Mock.Press(Controls.PlayButton[2], true)
+Mock.Press(Controls.PlayButton[2], false)
+Mock.Advance(0.7)
+AssertEq(Played, 1, "blind: plays")
+Assert(Controls.Playing.Boolean, "blind: Playing on while the clip runs")
+Mock.Advance(Bank[2].secs + 0.5)
+Assert(not Controls.Playing.Boolean, "blind: Playing off after the clip length")
+Assert(not Controls.Status.String:find("did not start"), "blind: no false fault")
+Controls.LoopHold.Value = 1
+Mock.Press(Controls.PlayButton[2], true)
+Mock.Advance(0.8)
+Assert(LoopSlot == nil, "not looping before 1 s")
+Mock.Advance(0.3)
+Mock.Press(Controls.PlayButton[2], false)
+Mock.Advance(0.5)
+AssertEq(Played, 2, "blind loop: first play")
+Mock.Advance(Bank[2].secs + 0.3 + LoopGap + 0.5)
+AssertEq(Played, 3, "blind loop: repeats after length + gap")
+Mock.Press(Controls.PlayButton[2], true)
+Mock.Press(Controls.PlayButton[2], false)
+Assert(LoopSlot == nil, "blind loop: press stops")
+Controls.LoopHold.Value = 2
+Player.status.String = ""
+Player.play.EventHandler = realPlay
 
 --*** Make Changed queue ***
 Mock.Press(Controls.MessageList, Controls.MessageList.Choices[4])
@@ -232,8 +366,8 @@ Mock.Press(Controls.Delete)
 AssertEq(Files["media/Audio/Announcements/" .. f3], nil, "file deleted")
 AssertEq(SlotState(Bank[2]), "empty", "slot empty")
 AssertEq(Controls.MsgText.String, "", "editor cleared")
-AssertEq(Controls.PlayMsg[2].Legend, "2", "button reset")
-Assert(Controls.PlayMsg[2].IsDisabled, "button disabled")
+AssertEq(Controls.PlayButton[2].Legend, "2", "button reset")
+Assert(Controls.PlayButton[2].IsDisabled, "button disabled")
 Assert(Controls.Status.String:find("deleted"), "status deleted")
 
 --*** restart keeps everything ***

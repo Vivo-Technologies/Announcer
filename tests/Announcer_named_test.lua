@@ -30,7 +30,8 @@ Played = 0
 Lobby.play.EventHandler = function() Played = Played + 1; Lobby.playing.Boolean = true end
 Controls.PlayerName.String = "LobbyPlayer"
 Controls.Level.Value = -6
-Mock.Press(Controls.PlayMsg[1])
+Mock.Press(Controls.PlayButton[1], true)
+Mock.Press(Controls.PlayButton[1], false)
 Mock.Advance(0.6)
 AssertEq(Played, 1, "named player plays")
 AssertEq(Lobby.filename.String, "Announcements/" .. Bank[1].file, "named player file")

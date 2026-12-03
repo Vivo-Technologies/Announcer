@@ -1,10 +1,13 @@
--- Announcer  1.0.0.0
+-- Announcer  1.2.1.0
 -- Auth: PM   Client: Vivo Technologies   Date: 12/02/26
 -- Purpose: a bank of up to 50 announcements. Type each message once; the Core asks a neural voice service on the
 --   internet to speak it (Azure Speech or Google Cloud TTS, both have a free monthly allowance), saves the WAV on
 --   the Core in media/Audio/Announcements/ and plays it on demand. Delete a message to free its space.
 -- @controls: MessageList (Text ListBox); MsgName, MsgText (Text); Voice (Text ComboBox); Rate, Level (Knob);
---   Make, Play, Stop, Delete, MakeChanged, LoadVoices (Button); PlayMsg (Button, count = Message Slots);
+--   Make, Play, Stop, Delete, MakeChanged, LoadVoices (Button); PlayButton (Button/Momentary, count = Message Slots);
+--   LoopHold (Knob, seconds 1 to 6); SchedOn (Button/Toggle, count 5); SchedMsg, SchedRepeat (Text ComboBox, count 5);
+--   SchedTime, SchedDate (Text, count 5); SchedDay (Button/Toggle, count 35 = 7 per schedule, Mon..Sun);
+--   SchedNext (Text indicator, count 5); Clock (Text indicator);
 --   Service (Text ComboBox); APIKey, Region (Text); PlayerName (Text, Named player only); SlotInfo, Storage (Text
 --   indicator); Busy, Playing (Led); Status
 -- @components: Player (Built-in audio_file_player) or a named Audio Player
@@ -12,7 +15,11 @@
 -- Pages:
 --   Messages  pick a slot in the list, give it a button name, type the message, pick a voice, press MAKE.
 --             The new clip plays once so you can hear it. PLAY plays it again, DELETE (press twice) removes it.
---   Play      one button per made message (for a UCI or control pins), plus Stop.
+--   Play      one button per made message (for a UCI or control pins), plus Stop. A short press plays the message
+--             once. Holding it for the Setup page's "Hold to loop" time loops it: the button blinks red and reads
+--             "Press to Stop" until it (or Stop) is pressed.
+--   Schedule  up to 5 schedules, each playing a made message at a time of day: every day, weekdays, weekends,
+--             weekly or every other week on picked days, or on listed dates. Kept in schedules.json on the Core.
 --   Setup     voice service, key and region, Load Voices (also checks the key), Make Changed, player name.
 -- Nothing is spoken on the Core: once made, a message is a plain WAV and plays with no internet.
 -- Audio Player (property):
@@ -20,7 +27,7 @@
 --   Named Component       an Audio Player elsewhere in the design, picked by Code Name (Script Access on)
 -- Lua never touches the player's audio; it writes the file and drives the player's root / filename / play / stop.
 
-BuildVersion = "1.0.0.0"
+BuildVersion = "1.2.1.0"
 
 PluginInfo = {
   Name = "Vivo~Announcer v" .. BuildVersion,
@@ -35,8 +42,17 @@ PluginInfo = {
 --*** Shared constants (design time and run time) ***
 PlayerBuiltIn = "Built-in"
 PlayerNamed = "Named Component"
-PageNames = {"Messages", "Play", "Setup"}
+PageNames = {"Messages", "Play", "Schedule", "Setup"}
 PlayCols = 5
+SchedCount = 5
+RuleDaily = "Every day"
+RuleWeekdays = "Weekdays (Mon-Fri)"
+RuleWeekends = "Weekends (Sat-Sun)"
+RuleWeekly = "Weekly on days"
+RuleBiweekly = "Every other week on days"
+RuleDates = "On dates"
+SchedRules = {RuleDaily, RuleWeekdays, RuleWeekends, RuleWeekly, RuleBiweekly, RuleDates}
+DayLetters = {"M", "T", "W", "T", "F", "S", "S"}
 
 --*** Reserved functions ***
 function GetColor(props)
@@ -108,7 +124,7 @@ function GetControls(props)
   Add({Name = "Delete", ControlType = "Button", ButtonType = "Trigger", PinStyle = "None", UserPin = false})
   Add({Name = "SlotInfo", ControlType = "Indicator", IndicatorType = "Text", PinStyle = "None", UserPin = false})
   Add({Name = "Storage", ControlType = "Indicator", IndicatorType = "Text", PinStyle = "Output", UserPin = true})
-  Add({Name = "PlayMsg", ControlType = "Button", ButtonType = "Trigger", Count = n, PinStyle = "Input", UserPin = true})
+  Add({Name = "PlayButton", ControlType = "Button", ButtonType = "Momentary", Count = n, PinStyle = "Input", UserPin = true})
   Add({Name = "Stop", ControlType = "Button", ButtonType = "Trigger", PinStyle = "Input", UserPin = true})
   Add({Name = "Level", ControlType = "Knob", ControlUnit = "dB", Min = -60, Max = 10, DefaultValue = 0,
     PinStyle = "Both", UserPin = true})
@@ -120,6 +136,19 @@ function GetControls(props)
   Add({Name = "Region", ControlType = "Text", PinStyle = "None", UserPin = false})
   Add({Name = "LoadVoices", ControlType = "Button", ButtonType = "Trigger", PinStyle = "None", UserPin = false})
   Add({Name = "MakeChanged", ControlType = "Button", ButtonType = "Trigger", PinStyle = "None", UserPin = false})
+  Add({Name = "LoopHold", ControlType = "Knob", ControlUnit = "Seconds", Min = 1, Max = 6, DefaultValue = 2,
+    PinStyle = "None", UserPin = false})
+  Add({Name = "SchedOn", ControlType = "Button", ButtonType = "Toggle", Count = SchedCount, PinStyle = "Both",
+    UserPin = true})
+  Add({Name = "SchedMsg", ControlType = "Text", Count = SchedCount, PinStyle = "None", UserPin = false})
+  Add({Name = "SchedTime", ControlType = "Text", Count = SchedCount, PinStyle = "None", UserPin = false})
+  Add({Name = "SchedRepeat", ControlType = "Text", Count = SchedCount, PinStyle = "None", UserPin = false})
+  Add({Name = "SchedDay", ControlType = "Button", ButtonType = "Toggle", Count = SchedCount * 7, PinStyle = "None",
+    UserPin = false})
+  Add({Name = "SchedDate", ControlType = "Text", Count = SchedCount, PinStyle = "None", UserPin = false})
+  Add({Name = "SchedNext", ControlType = "Indicator", IndicatorType = "Text", Count = SchedCount, PinStyle = "Output",
+    UserPin = true})
+  Add({Name = "Clock", ControlType = "Indicator", IndicatorType = "Text", PinStyle = "None", UserPin = false})
   if props["Audio Player"].Value == PlayerNamed then
     Add({Name = "PlayerName", ControlType = "Text", PinStyle = "None", UserPin = false})
   end
@@ -135,9 +164,11 @@ function GetControlLayout(props)
   local rows = (n + PlayCols - 1) // PlayCols
   local h = 440
   if page == "Play" then
-    h = 110 + rows * 40
+    h = 130 + rows * 40
+  elseif page == "Schedule" then
+    h = 112 + SchedCount * 76
   elseif page == "Setup" then
-    h = props["Audio Player"].Value == PlayerNamed and 370 or 340
+    h = props["Audio Player"].Value == PlayerNamed and 412 or 382
   end
   local fg = {230, 235, 240}
   local grey = {150, 160, 172}
@@ -205,9 +236,14 @@ function GetControlLayout(props)
     for i = 1, n do
       local c = (i - 1) % PlayCols
       local r = (i - 1) // PlayCols
-      Btn("PlayMsg " .. i, "Play Message~" .. i, tostring(i), 8 + c * (bw + 6), 36 + r * 40, bw, 34, {60, 150, 110})
-      layout["PlayMsg " .. i].FontSize = 10
-      layout["PlayMsg " .. i].IsBold = false
+      Btn("PlayButton " .. i, "Play Message~" .. i, tostring(i), 8 + c * (bw + 6), 36 + r * 40, bw, 34, {60, 150, 110})
+      layout["PlayButton " .. i].FontSize = 10
+      layout["PlayButton " .. i].IsBold = false
+      -- off colour follows Color, so the run-time red blink shows while the button is up
+      layout["PlayButton " .. i].OffColor = nil
+      layout["PlayButton " .. i].UnlinkOffColor = false
+      -- the layout's ButtonStyle decides how the page button behaves; Trigger here sends only a pulse
+      layout["PlayButton " .. i].ButtonStyle = "Momentary"
     end
     local y = 40 + rows * 40
     Btn("Stop", "Stop", "STOP", 8, y, 100, 34, {200, 60, 60})
@@ -215,6 +251,45 @@ function GetControlLayout(props)
     Led("Busy", "Busy", 200, y + 9, {240, 150, 40})
     layout["Storage"] = {PrettyName = "Storage", Style = "Text", Color = {22, 26, 31}, TextColor = grey, FontSize = 10,
       HTextAlign = "Right", StrokeWidth = 0, Position = {280, y + 8}, Size = {w - 288, 18}}
+    Label("Press a message to play it once. Hold it to loop it; press it again (or STOP) to stop the loop.",
+      8, y + 44, w - 16, 10)
+  elseif page == "Schedule" then
+    Label("Core time", 8, 34, 70)
+    layout["Clock"] = {PrettyName = "Core Time", Style = "Text", Color = {22, 26, 31}, TextColor = accent, FontSize = 11,
+      HTextAlign = "Left", StrokeWidth = 0, Position = {80, 32}, Size = {240, 20}}
+    Label("Up to " .. SchedCount .. " schedules. Each plays a made message at a time of day.", 8, 52, w - 16, 10)
+    Label("On   Message", 28, 70, 200, 10)
+    Label("Time (5:00 PM)", 296, 70, 80, 10)
+    Label("Repeat", 378, 70, 100, 10)
+    for k = 1, SchedCount do
+      local y0 = 88 + (k - 1) * 76
+      local y1 = y0 + 30
+      table.insert(graphics, {Type = "GroupBox", Fill = {30, 35, 42}, StrokeWidth = 0, CornerRadius = 6,
+        Position = {4, y0 - 4}, Size = {w - 8, 66}})
+      table.insert(graphics, {Type = "Label", Text = tostring(k), FontSize = 14, IsBold = true, HTextAlign = "Center",
+        Color = fg, Position = {6, y0}, Size = {18, 22}})
+      Btn("SchedOn " .. k, "Schedule~" .. k .. "~On", "ON", 28, y0, 46, 22, {60, 150, 110})
+      layout["SchedOn " .. k].ButtonStyle = "Toggle"
+      layout["SchedOn " .. k].FontSize = 10
+      layout["SchedMsg " .. k] = {PrettyName = "Schedule~" .. k .. "~Message", Style = "ComboBox", Color = box,
+        TextColor = fg, FontSize = 11, Position = {80, y0}, Size = {210, 22}}
+      TextBox("SchedTime " .. k, "Schedule~" .. k .. "~Time", 296, y0, 76, 22)
+      layout["SchedRepeat " .. k] = {PrettyName = "Schedule~" .. k .. "~Repeat", Style = "ComboBox", Color = box,
+        TextColor = fg, FontSize = 11, Position = {378, y0}, Size = {w - 386, 22}}
+      for d = 1, 7 do
+        local name = "SchedDay " .. ((k - 1) * 7 + d)
+        Btn(name, "Schedule~" .. k .. "~Day " .. d, DayLetters[d], 28 + (d - 1) * 31, y1, 29, 22, accent)
+        layout[name].ButtonStyle = "Toggle"
+        layout[name].FontSize = 10
+      end
+      TextBox("SchedDate " .. k, "Schedule~" .. k .. "~Dates", 250, y1, 140, 22)
+      layout["SchedDate " .. k].FontSize = 10
+      layout["SchedNext " .. k] = {PrettyName = "Schedule~" .. k .. "~Next", Style = "Text", Color = {22, 26, 31},
+        TextColor = grey, FontSize = 10, HTextAlign = "Left", StrokeWidth = 0, Position = {396, y1}, Size = {w - 404, 22}}
+    end
+    local y = 88 + SchedCount * 76 - 4
+    Label("Dates box: start date for Every other week, or a list for On dates (12/24/2026, 12/31 = every year).",
+      8, y, w - 16, 10)
   elseif page == "Setup" then
     local y = 36
     Label("Voice service", 8, y + 4, 130)
@@ -234,6 +309,10 @@ function GetControlLayout(props)
     Btn("MakeChanged", "Make Changed", "Make Changed", 140, y, 130, 26, {60, 150, 110})
     Label("Makes every message that is new or edited", 280, y + 5, w - 288, 10)
     y = y + 34
+    Label("Hold to loop", 8, y + 12, 130)
+    layout["LoopHold"] = {PrettyName = "Hold To Loop", Style = "Knob", Color = accent, Position = {140, y}, Size = {36, 36}}
+    Label("Seconds a Play page button is held before its message loops", 186, y + 12, w - 194, 10)
+    y = y + 44
     if props["Audio Player"].Value == PlayerNamed then
       Label("Audio Player Code Name", 8, y + 4, 130)
       TextBox("PlayerName", "Player Name", 140, y, w - 148, 24)
@@ -267,6 +346,12 @@ if Controls then
   PlayerRoot = "Audio/"
   PlayerSubDir = "Announcements/"
   HttpTimeout = 60
+  LoopGap = 1.0             -- seconds of silence between repeats of a looping message
+  BlinkPeriod = 0.5         -- seconds per half-blink of a looping button
+  PlayColor = "#3C966E"     -- Play page button colour (matches the design-time green)
+  LoopColor = "#E03030"     -- looping button, blink on
+  LoopColorOff = "#2C323A"  -- looping button, blink off
+  LoopLegend = "Press to Stop"
   ServiceAzure = "Azure Speech"
   ServiceGoogle = "Google Cloud TTS"
   Services = {ServiceAzure, ServiceGoogle}
@@ -310,7 +395,28 @@ if Controls then
   DeleteArmed = nil  -- slot waiting for the second Delete press
   PlayStarted = 0
   SawPlaying = false
+  PlayToken = 0      -- bumped by every stop
+  PlayLen = nil      -- seconds of the clip playing now (from messages.json)
+  Held = nil         -- Play page button held down, waiting for release or the hold time
+  Down = {}          -- Down[i] = true while Play button i is pressed
+  SkipRelease = nil  -- button whose release must not play (it started or stopped a loop)
+  LoopSlot = nil     -- message looping now
+  BlinkOn = false
+  PulseNoted = false
+  Sched = {}         -- Sched[k] = {on, slot, timeText, time (minutes after midnight), rule, days[1..7] Mon..Sun, dates}
+  SchedNextAt = {}   -- os.time of each schedule's next play (nil = none)
+  SchedLastAt = {}   -- os.time each schedule last played
+  SchedNextText = {}
+  SchedQueue = {}    -- schedules due while a scheduled message was still playing
+  SchedPlaying = false
+  LastTick = 0
+  LastRecalc = 0
+  ClockText = ""
   PollTimer = Timer.New()
+  HoldTimer = Timer.New()
+  ScheduleTimer = Timer.New()
+  LoopTimer = Timer.New()
+  BlinkTimer = Timer.New()
   DeleteTimer = Timer.New()
 
   function Dbg(msg)
@@ -750,9 +856,17 @@ if Controls then
     end
     PollTimer:Stop()
     Controls.Playing.Boolean = false
+    PlayToken = PlayToken + 1   -- cancels a play that is still waiting to start
+    SchedPlaying = false
+    if Held then                 -- a button being held must not start a loop after this stop
+      HoldTimer:Stop()
+      SkipRelease = Held
+      Held = nil
+    end
+    EndLoop()
   end
 
-  function PlayFile(file, what)
+  function PlayFile(file, what, secs)
     local p, err = GetPlayer()
     if not p then
       SetStatus(2, err)
@@ -774,36 +888,552 @@ if Controls then
       g.Value = Controls.Level.Value
     end
     fn.String = PlayerSubDir .. file
+    PlayLen = tonumber(secs)
     Dbg("Player " .. p.name .. ": root=" .. (root and root.String or "?") .. " filename=" .. fn.String)
+    local token = PlayToken
     Timer.CallAfter(function()
-      play:Trigger()
-      PlayStarted = Timer.Now()
-      SawPlaying = false
-      PollTimer:Start(0.25)
+      if token == PlayToken then
+        StartPlay(play)
+      end
     end, 0.3)
     SetStatus(0, "Playing " .. what)
+    return true
   end
 
+  function StartPlay(play)
+    play:Trigger()
+    PlayStarted = Timer.Now()
+    SawPlaying = false
+    PollTimer:Start(0.25)
+  end
+
+  --*** Looping (Play page: hold a button) ***
+  function StartLoop(i)
+    local m = Bank[i]
+    if not m or not m.file then
+      SetStatus(1, "Message " .. i .. " is not made yet")
+      return
+    end
+    local label = SlotLabel(m, 30)
+    if not PlayFile(m.file, "message " .. i, m.secs) then
+      return
+    end
+    LoopSlot = i
+    BlinkOn = true
+    ShowButton(i)
+    BlinkTimer:Start(BlinkPeriod)
+    SetStatus(0, "Looping message " .. i .. (label ~= "" and (": " .. label) or "") .. " (press it again to stop)")
+  end
+
+  function EndLoop()
+    LoopTimer:Stop()
+    BlinkTimer:Stop()
+    if LoopSlot then
+      local i = LoopSlot
+      LoopSlot = nil
+      ShowButton(i)
+    end
+  end
+
+  function Replay()
+    local p = GetPlayer()
+    local play = p and PlayerCtl(p, "play")
+    if not play then
+      EndLoop()
+      return
+    end
+    StartPlay(play)
+  end
+
+  -- short press plays once; held for the Hold to loop time it loops; a press while looping stops the loop.
+  -- A one-shot pulse with no press before it (a Trigger-type UCI button or logic pulse) counts as a short press.
+  function HoldSeconds()
+    local k = Controls.LoopHold
+    local v = k and tonumber(k.Value) or 0
+    if v <= 0 then
+      return 2              -- control missing or unset
+    end
+    return math.min(6, math.max(1, v))
+  end
+
+  function PlayButton(i, down)
+    Dbg("PlayButton " .. i .. (down and " down" or " up"))
+    if down then
+      Down[i] = true
+      if LoopSlot == i then
+        SkipRelease = i
+        StopPlayer()
+        SetStatus(0, "Loop stopped. " .. ReadyText())
+        return
+      end
+      Held = i
+      SkipRelease = nil
+      HoldTimer:Stop()
+      HoldTimer:Start(HoldSeconds())
+      return
+    end
+    local wasDown = Down[i]
+    Down[i] = nil
+    if SkipRelease == i then
+      SkipRelease = nil
+      return
+    end
+    if Held == i then
+      Held = nil
+      HoldTimer:Stop()
+      PlaySlot(i)
+      return
+    end
+    if wasDown then   -- another button was pressed while this one was down: its hold was taken over
+      return
+    end
+    -- release with no press seen: a pulse
+    if not PulseNoted then
+      PulseNoted = true
+      print("PlayButton " .. i .. " sent a pulse, not press/release: hold-to-loop needs the plugin's Play buttons " ..
+        "to be momentary (re-place or upgrade the plugin to " .. BuildVersion .. ")")
+    end
+    if LoopSlot == i then
+      StopPlayer()
+      SetStatus(0, "Loop stopped. " .. ReadyText())
+    else
+      PlaySlot(i)
+    end
+  end
+
+  --*** Schedules: pure functions ***
+  function Clock()
+    return os.time()
+  end
+
+  -- "17:00", "5pm", "5:30 PM", "1730", "7" -> minutes after midnight, or nil
+  function ParseTime(str)
+    local s = (Trim(str or ""):lower():gsub("[%s%.]", ""))
+    local ap = s:match("([ap])m?$")
+    if ap then
+      s = s:gsub("[ap]m?$", "")
+    end
+    local h, m = s:match("^(%d%d?):(%d%d)$")
+    if not h then
+      h, m = s:match("^(%d%d)(%d%d)$")
+    end
+    if not h then
+      h, m = s:match("^(%d%d?)$"), "0"
+    end
+    if not h then
+      return nil
+    end
+    h, m = tonumber(h), tonumber(m)
+    if m > 59 then
+      return nil
+    end
+    if ap then
+      if h < 1 or h > 12 then
+        return nil
+      end
+      h = h % 12 + (ap == "p" and 12 or 0)
+    elseif h > 23 then
+      return nil
+    end
+    return h * 60 + m
+  end
+
+  function TimeText(mins)
+    local h, m = mins // 60, mins % 60
+    local h12 = h % 12
+    if h12 == 0 then
+      h12 = 12
+    end
+    return string.format("%d:%02d %s", h12, m, h >= 12 and "PM" or "AM")
+  end
+
+  -- "2026-12-24", "12/24/2026", "12/24/26" -> {y, m, d}; "12/24" -> {m, d} (every year); nil if not a date
+  function ParseDate(tok)
+    local y, m, d = tok:match("^(%d%d%d%d)%-(%d%d?)%-(%d%d?)$")
+    if not y then
+      m, d, y = tok:match("^(%d%d?)/(%d%d?)/(%d+)$")
+      if y then
+        if #y == 2 then
+          y = "20" .. y
+        elseif #y ~= 4 then
+          return nil
+        end
+      end
+    end
+    if not m then
+      m, d = tok:match("^(%d%d?)/(%d%d?)$")
+    end
+    if not m then
+      return nil
+    end
+    y, m, d = tonumber(y), tonumber(m), tonumber(d)
+    if m < 1 or m > 12 or d < 1 or d > 31 then
+      return nil
+    end
+    local t = os.date("*t", os.time({year = y or 2028, month = m, day = d, hour = 12}))  -- 2028: leap year
+    if t.month ~= m then
+      return nil
+    end
+    return {y = y, m = m, d = d}
+  end
+
+  function ParseDates(str)
+    local list = {}
+    for tok in (str or ""):gmatch("[^,;%s]+") do
+      local dt = ParseDate(tok)
+      if not dt then
+        return nil, tok
+      end
+      list[#list + 1] = dt
+    end
+    return list
+  end
+
+  function DayIndex(t)   -- os.date table -> 1 = Monday ... 7 = Sunday
+    return (t.wday + 5) % 7 + 1
+  end
+
+  function DayNumber(y, m, d)
+    return os.time({year = y, month = m, day = d, hour = 12}) // 86400
+  end
+
+  function RuleDays(rule, days)
+    if rule == RuleDaily then
+      return {true, true, true, true, true, true, true}
+    elseif rule == RuleWeekdays then
+      return {true, true, true, true, true, false, false}
+    elseif rule == RuleWeekends then
+      return {false, false, false, false, false, true, true}
+    end
+    return days
+  end
+
+  function CustomDays(rule)
+    return rule == RuleWeekly or rule == RuleBiweekly
+  end
+
+  -- next os.time after 'now' that schedule s plays, or nil and a reason
+  function NextRun(s, now)
+    if not s.time then
+      return nil, "Bad time (try 5:00 PM)"
+    end
+    local h, mi = s.time // 60, s.time % 60
+    local today = os.date("*t", now)
+    if s.rule == RuleDates then
+      local list, bad = ParseDates(s.dates)
+      if not list then
+        return nil, "Bad date: " .. bad
+      end
+      if #list == 0 then
+        return nil, "Type dates in the box"
+      end
+      local best
+      for _, dt in ipairs(list) do
+        for y = dt.y or today.year, dt.y or (today.year + 8) do
+          local at = os.time({year = y, month = dt.m, day = dt.d, hour = h, min = mi, sec = 0})
+          if os.date("*t", at).month == dt.m and at > now then
+            if not best or at < best then
+              best = at
+            end
+            break
+          end
+        end
+      end
+      if not best then
+        return nil, "All dates are past"
+      end
+      return best
+    end
+    local days = RuleDays(s.rule, s.days)
+    local any = false
+    for d = 1, 7 do
+      any = any or days[d] == true
+    end
+    if not any then
+      return nil, "Pick days"
+    end
+    local first, anchor = 0, nil
+    if s.rule == RuleBiweekly then
+      local list = ParseDates(s.dates)
+      local a = list and list[1]
+      if not a or not a.y then
+        return nil, "Type the start date"
+      end
+      local t0 = os.date("*t", os.time({year = a.y, month = a.m, day = a.d, hour = 12}))
+      anchor = DayNumber(a.y, a.m, a.d) - (DayIndex(t0) - 1)   -- Monday of the start week
+      first = math.max(0, anchor - DayNumber(today.year, today.month, today.day))
+    end
+    for off = first, first + 14 do
+      local at = os.time({year = today.year, month = today.month, day = today.day + off, hour = h, min = mi, sec = 0})
+      local t = os.date("*t", at)
+      local ok = days[DayIndex(t)] == true
+      if ok and anchor then
+        local wk = (DayNumber(t.year, t.month, t.day) - anchor) // 7
+        ok = wk >= 0 and wk % 2 == 0
+      end
+      if ok and at > now then
+        return at
+      end
+    end
+    return nil, "No upcoming day"
+  end
+
+  function WhenText(at)
+    local t = os.date("*t", at)
+    return string.format("%s %d/%d %s", os.date("%a", at), t.month, t.day, TimeText(t.hour * 60 + t.min))
+  end
+
+  --*** Schedules: state, display, playing ***
+  function NewSchedule()
+    return {on = false, slot = nil, timeText = "", time = nil, rule = RuleDaily,
+      days = {false, false, false, false, false, false, false}, dates = ""}
+  end
+
+  function ComputeNext(k)
+    local s = Sched[k]
+    SchedNextAt[k] = nil
+    if not s.on then
+      SchedNextText[k] = "Off"
+      return
+    end
+    if not s.slot then
+      SchedNextText[k] = "Pick a message"
+      return
+    end
+    if not (Bank[s.slot] and Bank[s.slot].file) then
+      SchedNextText[k] = "Message " .. s.slot .. " is not made"
+      return
+    end
+    -- the 20 h floor stops a second play of the same wall-clock time when DST ends (1:30 AM happens twice)
+    local at, why = NextRun(s, math.max(Clock(), (SchedLastAt[k] or 0) + 20 * 3600))
+    SchedNextAt[k] = at
+    SchedNextText[k] = at and ("Next " .. WhenText(at)) or why
+  end
+
+  function MsgChoices()
+    local list = {"(none)"}
+    for i = 1, Slots do
+      if Bank[i].file then
+        list[#list + 1] = ListEntry(i, Bank[i])
+      end
+    end
+    return list
+  end
+
+  function ShowSchedule(k)
+    local s = Sched[k]
+    Controls.SchedOn[k].Boolean = s.on
+    Controls.SchedMsg[k].String = s.slot and Bank[s.slot] and ListEntry(s.slot, Bank[s.slot]) or "(none)"
+    Controls.SchedTime[k].String = s.time and TimeText(s.time) or s.timeText
+    Controls.SchedRepeat[k].String = s.rule
+    local days = RuleDays(s.rule, s.days)
+    for d = 1, 7 do
+      local b = Controls.SchedDay[(k - 1) * 7 + d]
+      b.Boolean = s.rule ~= RuleDates and days[d] == true
+      b.IsDisabled = not CustomDays(s.rule)
+    end
+    Controls.SchedDate[k].String = s.dates
+    Controls.SchedDate[k].IsDisabled = not (s.rule == RuleBiweekly or s.rule == RuleDates)
+    Controls.SchedNext[k].String = SchedNextText[k] or ""
+  end
+
+  function ShowSchedules()
+    local choices = MsgChoices()
+    for k = 1, SchedCount do
+      Controls.SchedMsg[k].Choices = choices
+      ComputeNext(k)
+      ShowSchedule(k)
+    end
+  end
+
+  function SaveSchedules()
+    local list = {}
+    for k = 1, SchedCount do
+      local s = Sched[k]
+      list[k] = {on = s.on, slot = s.slot or 0, time = s.timeText, rule = s.rule, days = s.days, dates = s.dates}
+    end
+    FsWrite(Folder .. "/schedules.json", rapidjson.encode(list))
+  end
+
+  -- controls -> Sched[k] (user edits, or the values saved in the design at start-up)
+  function ReadSchedule(k, fromDesign)
+    local s = Sched[k]
+    s.on = Controls.SchedOn[k].Boolean
+    local slot = SlotOfEntry(Controls.SchedMsg[k].String)
+    s.slot = (slot and slot >= 1 and slot <= Slots) and slot or nil
+    s.timeText = Trim(Controls.SchedTime[k].String)
+    s.time = ParseTime(s.timeText)
+    if s.time then
+      s.timeText = TimeText(s.time)
+    end
+    local rule = RuleDaily
+    for _, r in ipairs(SchedRules) do
+      if Controls.SchedRepeat[k].String == r then
+        rule = r
+      end
+    end
+    -- the day buttons hold this schedule's own days only while a day-picking rule was already shown;
+    -- switching from Every day / Weekdays / Weekends starts from the schedule's saved days, not the preset
+    local wasCustom = CustomDays(s.rule)
+    s.rule = rule
+    if CustomDays(rule) and (wasCustom or fromDesign) then
+      for d = 1, 7 do
+        s.days[d] = Controls.SchedDay[(k - 1) * 7 + d].Boolean
+      end
+    end
+    s.dates = Trim(Controls.SchedDate[k].String)
+    if rule == RuleBiweekly and s.dates == "" then
+      s.dates = os.date("%m/%d/%Y", Clock())   -- this week is an "on" week until changed
+    end
+  end
+
+  -- schedules.json (the last run-time edits) wins; without it, the values saved in the design are used
+  function LoadSchedules()
+    local j = rapidjson.decode(FsRead(Folder .. "/schedules.json") or "")
+    for k = 1, SchedCount do
+      Sched[k] = NewSchedule()
+      local e = type(j) == "table" and j[k] or nil
+      if type(e) == "table" then
+        local s = Sched[k]
+        local slot = tonumber(e.slot) or 0
+        s.on = e.on == true
+        s.slot = (slot >= 1 and slot <= Slots) and math.floor(slot) or nil
+        s.timeText = type(e.time) == "string" and e.time or ""
+        s.time = ParseTime(s.timeText)
+        for _, r in ipairs(SchedRules) do
+          if e.rule == r then
+            s.rule = r
+          end
+        end
+        if type(e.days) == "table" then
+          for d = 1, 7 do
+            s.days[d] = e.days[d] == true
+          end
+        end
+        s.dates = type(e.dates) == "string" and e.dates or ""
+      elseif type(j) ~= "table" then
+        ReadSchedule(k, true)
+      end
+    end
+  end
+
+  function ScheduleEdited(k)
+    SchedLastAt[k] = nil
+    ReadSchedule(k)
+    SaveSchedules()
+    ComputeNext(k)
+    ShowSchedule(k)
+  end
+
+  function PlaySchedule(k)
+    local s = Sched[k]
+    local m = s.slot and Bank[s.slot]
+    if not (m and m.file) then
+      SetStatus(1, "Schedule " .. k .. " skipped: message " .. tostring(s.slot) .. " is not made")
+      return
+    end
+    print("Schedule " .. k .. ": playing message " .. s.slot)
+    SchedPlaying = PlaySlot(s.slot) == true
+  end
+
+  -- a scheduled message interrupts manual playback and loops, but waits for another scheduled message to finish
+  function FireSchedule(k)
+    if SchedPlaying then
+      table.insert(SchedQueue, k)
+      return
+    end
+    PlaySchedule(k)
+  end
+
+  function ScheduleTick()
+    local now = Clock()
+    local t = os.date("*t", now)
+    local txt = os.date("%a %m/%d/%Y ", now) .. TimeText(t.hour * 60 + t.min)
+    if txt ~= ClockText then
+      ClockText = txt
+      Controls.Clock.String = txt
+    end
+    local jumped = now < LastTick or now - LastTick > 120
+    LastTick = now
+    if jumped or now - LastRecalc >= 600 then   -- clock set / time zone change, plus a 10 minute refresh
+      LastRecalc = now
+      for k = 1, SchedCount do
+        if not SchedNextAt[k] or now < SchedNextAt[k] then
+          ComputeNext(k)
+          Controls.SchedNext[k].String = SchedNextText[k]
+        end
+      end
+    end
+    for k = 1, SchedCount do
+      local at = SchedNextAt[k]
+      if at and now >= at then
+        if now - at <= 90 then   -- a play missed by more than 90 s (Core was off, clock jumped) is skipped
+          SchedLastAt[k] = now
+          FireSchedule(k)
+        end
+        ComputeNext(k)
+        Controls.SchedNext[k].String = SchedNextText[k]
+      end
+    end
+  end
+
+  -- A clip has finished when the player's "playing" went on and then off. Some players never show "playing" to the
+  -- script (seen on the home Core, 1.1.1.0): then a status starting "OK" means the file loaded, and the clip is
+  -- timed by its known length instead.
   function PollPlayer()
     local p = GetPlayer()
     if not p then
       PollTimer:Stop()
+      SchedPlaying = false
       return
     end
     local playing = PlayerCtl(p, "playing")
     local on = playing ~= nil and playing.Boolean or false
-    Controls.Playing.Boolean = on
+    local elapsed = Timer.Now() - PlayStarted
     if on then
       SawPlaying = true
-    elseif SawPlaying or Timer.Now() - PlayStarted > 3 then
-      PollTimer:Stop()
-      if SawPlaying then
-        if not Making then
-          SetStatus(0, ReadyText())
+      Controls.Playing.Boolean = true
+      return
+    end
+    local finished = false
+    if SawPlaying then
+      finished = true
+    else
+      local st = PlayerCtl(p, "status")
+      local stText = st and tostring(st.String) or ""
+      if stText:find("^OK") then
+        if elapsed >= math.max((PlayLen or 0) + 0.3, 0.8) then
+          finished = true
+        else
+          Controls.Playing.Boolean = true
+          return
         end
+      elseif elapsed > 3 then
+        PollTimer:Stop()
+        Controls.Playing.Boolean = false
+        SchedPlaying = false
+        EndLoop()
+        SetStatus(1, "Player did not start: " .. (stText ~= "" and stText or "no status"))
+        return
       else
-        local st = PlayerCtl(p, "status")
-        SetStatus(1, "Player did not start: " .. (st and st.String or "no status"))
+        return
+      end
+    end
+    if finished then
+      PollTimer:Stop()
+      Controls.Playing.Boolean = false
+      SchedPlaying = false
+      if LoopSlot then
+        LoopTimer:Start(LoopGap)
+      elseif #SchedQueue > 0 then
+        local token = PlayToken
+        Timer.CallAfter(function()
+          if token == PlayToken and #SchedQueue > 0 then
+            PlaySchedule(table.remove(SchedQueue, 1))
+          end
+        end, LoopGap)
+      elseif not Making then
+        SetStatus(0, ReadyText())
       end
     end
   end
@@ -869,19 +1499,30 @@ if Controls then
     Controls.MessageList.String = entries[Sel]
   end
 
+  function ShowButton(i)
+    local m = Bank[i]
+    local b = Controls.PlayButton[i]
+    if not b or not m then
+      return
+    end
+    if LoopSlot == i then
+      b.Legend = LoopLegend
+      b.Color = BlinkOn and LoopColor or LoopColorOff
+      b.IsDisabled = false
+    elseif m.file then
+      b.Legend = SlotLabel(m, 18)
+      b.Color = PlayColor
+      b.IsDisabled = false
+    else
+      b.Legend = tostring(i)
+      b.Color = PlayColor
+      b.IsDisabled = true
+    end
+  end
+
   function ShowButtons()
     for i = 1, Slots do
-      local m = Bank[i]
-      local b = Controls.PlayMsg[i]
-      if b then
-        if m.file then
-          b.Legend = SlotLabel(m, 18)
-          b.IsDisabled = false
-        else
-          b.Legend = tostring(i)
-          b.IsDisabled = true
-        end
-      end
+      ShowButton(i)
     end
   end
 
@@ -905,6 +1546,9 @@ if Controls then
     ShowButtons()
     ShowStorage()
     ShowSlotInfo()
+    if Sched[SchedCount] then
+      ShowSchedules()
+    end
   end
 
   --*** Voices ***
@@ -1027,6 +1671,9 @@ if Controls then
       return
     end
     if m.file and m.file ~= file then
+      if LoopSlot == i then
+        StopPlayer()
+      end
       FsRemove(Folder .. "/" .. m.file)
     end
     m.file = file
@@ -1039,7 +1686,7 @@ if Controls then
     if #MakeQueue == 0 then
       Controls.Busy.Boolean = false
       if i == Sel then
-        PlayFile(file, "message " .. i .. " (new)")
+        PlayFile(file, "message " .. i .. " (new)", m.secs)
       else
         SetStatus(0, string.format("Made message %d (%.1f s). %s", i, m.secs, ReadyText()))
       end
@@ -1081,7 +1728,7 @@ if Controls then
       return
     end
     local label = SlotLabel(m, 30)
-    PlayFile(m.file, "message " .. i .. (label ~= "" and (": " .. label) or ""))
+    return PlayFile(m.file, "message " .. i .. (label ~= "" and (": " .. label) or ""), m.secs)
   end
 
   function DeleteSlot(i)
@@ -1169,13 +1816,17 @@ if Controls then
   end
 
   for i = 1, Slots do
-    Controls.PlayMsg[i].EventHandler = function()
-      PlaySlot(i)
+    Controls.PlayButton[i].EventHandler = function(c)
+      local ok, err = pcall(PlayButton, i, c.Boolean)
+      if not ok then
+        SetStatus(2, "Play button " .. i .. " error: " .. tostring(err))
+      end
     end
   end
 
   Controls.Stop.EventHandler = function()
     StopPlayer()
+    SchedQueue = {}
     local waiting = #MakeQueue
     MakeQueue = {}
     if Making then
@@ -1216,6 +1867,49 @@ if Controls then
     PollPlayer()
   end
 
+  HoldTimer.EventHandler = function()
+    HoldTimer:Stop()
+    local i = Held
+    Held = nil
+    if i then
+      SkipRelease = i
+      StartLoop(i)
+    end
+  end
+
+  LoopTimer.EventHandler = function()
+    LoopTimer:Stop()
+    if LoopSlot then
+      Replay()
+    end
+  end
+
+  for k = 1, SchedCount do
+    for _, n in ipairs({"SchedOn", "SchedMsg", "SchedTime", "SchedRepeat", "SchedDate"}) do
+      Controls[n][k].EventHandler = function()
+        ScheduleEdited(k)
+      end
+    end
+    for d = 1, 7 do
+      Controls.SchedDay[(k - 1) * 7 + d].EventHandler = function()
+        ScheduleEdited(k)
+      end
+    end
+  end
+
+  ScheduleTimer.EventHandler = function()
+    ScheduleTick()
+  end
+
+  BlinkTimer.EventHandler = function()
+    if not LoopSlot then
+      BlinkTimer:Stop()
+      return
+    end
+    BlinkOn = not BlinkOn
+    Controls.PlayButton[LoopSlot].Color = BlinkOn and LoopColor or LoopColorOff
+  end
+
   --*** Initialization ***
   function Initialize()
     print(PluginInfo.Name .. " starting, player " .. PlayerMode .. ", " .. Slots .. " message slots")
@@ -1225,6 +1919,10 @@ if Controls then
     LoadSettings()
     SelectService()
     LoadBank()
+    for k = 1, SchedCount do
+      Controls.SchedRepeat[k].Choices = SchedRules
+    end
+    LoadSchedules()
     ApplyLevel()
     ShowEditor()
     Refresh()
@@ -1237,6 +1935,10 @@ if Controls then
         end
       end
     end
+    LastTick = Clock()
+    LastRecalc = LastTick
+    ScheduleTick()
+    ScheduleTimer:Start(1)
     if Trim(Controls.APIKey.String) == "" then
       SetStatus(3, "Enter the voice service API key on the Setup page")
     else
