@@ -10,7 +10,7 @@ Controls.Rate.Value = 100
 Controls.APIKey.String = "K"   -- typed in Designer before deploying
 Controls.Region.String = "eastus"
 
-Mock.LoadScript("../Announcer.qplug")
+LoadPlugin()
 AssertEq(Controls.Status.String, "Ready, 0 of 3 messages made", "key from Designer -> ready")
 local names = {}
 for _, c in ipairs(GetControls({["Audio Player"] = {Value = "Named Component"}, ["Message Slots"] = {Value = 3}})) do
@@ -30,7 +30,8 @@ Played = 0
 Lobby.play.EventHandler = function() Played = Played + 1; Lobby.playing.Boolean = true end
 Controls.PlayerName.String = "LobbyPlayer"
 Controls.Level.Value = -6
-Mock.Press(Controls.PlayMsg[1])
+Mock.Press(Controls.PlayButton[1], true)
+Mock.Press(Controls.PlayButton[1], false)
 Mock.Advance(0.6)
 AssertEq(Played, 1, "named player plays")
 AssertEq(Lobby.filename.String, "Announcements/" .. Bank[1].file, "named player file")
